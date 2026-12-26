@@ -58,7 +58,7 @@ class SessionViewModelTest {
             monotonicClock = clock,
             wallClock = clock,
             idGenerator = SequentialSessionIdGenerator("vm-"),
-            cueOutput = RecordingCueOutput(),
+            cueOutputOverride = RecordingCueOutput(),
             fakeSessionStore = fakeStore,
             stepInputFactory = { StepRecordingPlayer(emptyList(), StepSourceType.SYNTHETIC_TEST) },
             eventDispatcher = testDispatcher,

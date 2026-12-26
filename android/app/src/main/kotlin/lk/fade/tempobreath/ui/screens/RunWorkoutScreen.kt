@@ -14,12 +14,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +35,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import lk.fade.tempobreath.R
+import lk.fade.tempobreath.engine.model.BreathingRatio
 import lk.fade.tempobreath.engine.model.Phase
 import lk.fade.tempobreath.engine.session.LifecyclePhase
 import lk.fade.tempobreath.engine.session.SessionState
@@ -45,6 +48,7 @@ import lk.fade.tempobreath.ui.theme.TempoBreathTheme
 @Composable
 fun RunWorkoutScreen(
     state: SessionState,
+    onSelectRatio: (BreathingRatio) -> Unit,
     onPause: () -> Unit,
     onFinish: () -> Unit,
     onRetrySave: () -> Unit,
@@ -52,6 +56,7 @@ fun RunWorkoutScreen(
     modifier: Modifier = Modifier,
 ) {
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var showPatternDialog by remember { mutableStateOf(false) }
 
     TempoBreathTheme(darkTheme = true) {
         Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
@@ -112,17 +117,52 @@ fun RunWorkoutScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        val patternText = state.pendingRatio?.let { pending ->
+                            "${state.activeRatio.label} → ${pending.label} at next inhale"
+                        } ?: "Pattern ${state.activeRatio.label}"
                         Text(
-                            text = "Pattern ${state.draft.ratio.label}",
+                            text = patternText,
                             style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (state.pendingRatio != null) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                         )
                         Text(
                             text = state.draft.cueChannel.displayName,
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+
+                    // Mid-session controls: Full cues disabled until Phase 4; Pattern switches on next inhale (T03)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {},
+                            enabled = false,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Text("Full cues", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        OutlinedButton(
+                            onClick = { showPatternDialog = true },
+                            enabled = state.phase == LifecyclePhase.FINDING || state.phase == LifecyclePhase.GUIDING,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Text("Pattern", style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                 }
 
@@ -155,6 +195,42 @@ fun RunWorkoutScreen(
                         )
                     }
                 }
+            }
+
+            if (showPatternDialog) {
+                AlertDialog(
+                    onDismissRequest = { showPatternDialog = false },
+                    title = { Text("Change pattern") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Applies on your next inhale.",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            BreathingRatio.entries.forEach { ratio ->
+                                val selected = (state.pendingRatio ?: state.activeRatio) == ratio
+                                OutlinedButton(
+                                    onClick = {
+                                        onSelectRatio(ratio)
+                                        showPatternDialog = false
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp),
+                                ) {
+                                    Text(
+                                        text = if (selected) "${ratio.label} (selected)" else "${ratio.label} · ${ratio.description}",
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showPatternDialog = false }) {
+                            Text("Cancel")
+                        }
+                    },
+                )
             }
 
             if (showDiscardDialog) {
@@ -205,7 +281,7 @@ private fun PhaseIndicatorCard(
                     )
 
                     // Discrete segmented step indicator (never a fake breathing waveform)
-                    val totalInPhase = state.totalStepsInPhase ?: state.draft.ratio.inhaleSteps
+                    val totalInPhase = state.totalStepsInPhase ?: state.activeRatio.inhaleSteps
                     val currentStep = state.stepInPhase ?: 1
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -218,7 +294,11 @@ private fun PhaseIndicatorCard(
                                     .size(if (filled) 16.dp else 12.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (filled) phaseColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                        if (filled) {
+                                            phaseColor
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                        },
                                     ),
                             )
                         }
@@ -232,13 +312,22 @@ private fun PhaseIndicatorCard(
                 }
 
                 LifecyclePhase.FINDING -> {
+                    val signalWasLost = state.lastSignalLossReason != null
                     Text(
-                        text = "Finding your rhythm",
+                        text = if (signalWasLost) "Steps unclear. Cues are off." else "Finding your rhythm",
                         style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = if (signalWasLost) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
                     )
                     Text(
-                        text = "Walk naturally with your phone in a front pocket.",
+                        text = if (signalWasLost) {
+                            "Check that your phone is secure."
+                        } else {
+                            "Walk naturally with your phone in a front pocket."
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

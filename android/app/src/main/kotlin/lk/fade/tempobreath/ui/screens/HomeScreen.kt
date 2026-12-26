@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -20,6 +21,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import lk.fade.tempobreath.BuildFlags
 import lk.fade.tempobreath.R
 import lk.fade.tempobreath.engine.model.AttentionReason
 import lk.fade.tempobreath.engine.session.SessionState
@@ -36,6 +38,7 @@ fun HomeScreen(
     onStartRunWalk: () -> Unit,
     onReturnToSession: () -> Unit,
     onDismissAttention: () -> Unit,
+    onOpenSensorDiagnostics: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
@@ -110,9 +113,20 @@ fun HomeScreen(
                 }
             }
 
-            SyntheticTestBanner(
-                text = "PHASE 1 TEST PATH · Synthetic 150 steps/min input only (in-memory fake store; no real history saved)",
-            )
+            if (BuildFlags.IS_DEBUG_BUILD && onOpenSensorDiagnostics != null) {
+                OutlinedButton(
+                    onClick = onOpenSensorDiagnostics,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp),
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Text(
+                        text = "Debug: Sensor diagnostics",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
         }
     }
 }

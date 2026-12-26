@@ -95,6 +95,16 @@ class SessionController(
         dispatch(SessionEvent.PauseRequested(currentId, reason, monotonicClock.nowNs()))
     }
 
+    /** Pause scoped by sessionId (used by notification PendingIntents to reject stale actions). */
+    suspend fun pauseForSession(sessionId: SessionId, reason: PauseReason = PauseReason.USER_PAUSED) {
+        dispatch(SessionEvent.PauseRequested(sessionId, reason, monotonicClock.nowNs()))
+    }
+
+    suspend fun requestRatioChange(newRatio: lk.fade.tempobreath.engine.model.BreathingRatio) {
+        val currentId = _state.value.sessionId ?: return
+        dispatch(SessionEvent.RatioChangeRequested(currentId, newRatio))
+    }
+
     suspend fun resume() {
         val currentId = _state.value.sessionId ?: return
         dispatch(SessionEvent.ResumeRequested(currentId, monotonicClock.nowNs()))
@@ -103,6 +113,11 @@ class SessionController(
     suspend fun finish() {
         val currentId = _state.value.sessionId ?: return
         dispatch(SessionEvent.FinishRequested(currentId, monotonicClock.nowNs()))
+    }
+
+    /** Finish scoped by sessionId (used by notification PendingIntents to reject stale actions). */
+    suspend fun finishForSession(sessionId: SessionId) {
+        dispatch(SessionEvent.FinishRequested(sessionId, monotonicClock.nowNs()))
     }
 
     suspend fun retrySave() {
@@ -159,18 +174,22 @@ class SessionController(
                     val source = stepInputFactory(effect.sourceType)
                     activeInputSource = source
                     val sessionId = effect.sessionId
-                    val generation = effect.generation
                     source.start { inputEvent ->
                         scope.launch {
+                            // Ignore late callbacks from a stopped or replaced input source.
+                            if (activeInputSource !== source) return@launch
+                            val current = _state.value
+                            if (current.sessionId != sessionId) return@launch
+                            val activeGeneration = current.generation
                             when (inputEvent) {
                                 is StepInputEvent.StepDetected ->
-                                    dispatch(SessionEvent.StepReceived(sessionId, generation, inputEvent.step))
+                                    dispatch(SessionEvent.StepReceived(sessionId, activeGeneration, inputEvent.step))
 
                                 is StepInputEvent.SignalLost ->
                                     dispatch(
                                         SessionEvent.SignalLost(
                                             sessionId = sessionId,
-                                            generation = generation,
+                                            generation = activeGeneration,
                                             atMonotonicNs = inputEvent.tNs,
                                             reason = inputEvent.reason,
                                         ),

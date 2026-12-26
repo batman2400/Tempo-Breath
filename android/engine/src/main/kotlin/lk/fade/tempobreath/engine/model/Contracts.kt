@@ -49,11 +49,13 @@ data class Counts(
 
 /** Versioned starting engine configuration from architecture.md. */
 data class EngineConfig(
-    val version: String = "v1",
-    // Sensing & lock parameters (used from Phase 2)
+    val version: String = "v1.1",
+    // Sensing & lock parameters (tuned in v1.1 from Galaxy F05 slow=106/fast=93 trials)
     val targetSamplePeriodUs: Int = 20_000,
     val passbandLowHz: Double = 0.7,
-    val passbandHighHz: Double = 3.5,
+    val passbandHighHz: Double = 4.2,
+    val minPeakThresholdMps2: Double = 0.65,
+    val adaptiveNoiseMultiplier: Double = 0.40,
     val duplicateSuppressionNs: Long = 280_000_000L,
     val minStepIntervalNs: Long = 300_000_000L,
     val maxStepIntervalNs: Long = 1_200_000_000L,
@@ -157,12 +159,20 @@ enum class AttentionReason(val title: String, val message: String) {
         message = "This device does not report an accelerometer for live Run/Walk.",
     ),
     PERMISSION_DENIED(
-        title = "Permission required",
-        message = "Grant the required permission before starting a live session.",
+        title = "Activity recognition required",
+        message = "Allow physical activity access to track live steps while the screen is locked.",
+    ),
+    NOTIFICATION_DENIED(
+        title = "Notification actions may be hidden",
+        message = "Notifications are disabled, so Pause and Finish drawer buttons may not appear. You can still control the workout inside the app.",
+    ),
+    AUDIO_NOT_READY(
+        title = "Audio cues are still loading",
+        message = "Wait a moment for cues to finish loading, or switch to Haptic.",
     ),
     SERVICE_START_FAILED(
-        title = "Could not start session",
-        message = "Session setup did not complete. Your selections are still here.",
+        title = "Could not start live tracking",
+        message = "The foreground workout service could not start. Your selections are still here.",
     ),
     SAVE_FAILED(
         title = "Session hasn’t been saved",

@@ -57,7 +57,10 @@ fun SyntheticTestBanner(
 @Composable
 fun AttentionBannerCard(
     reason: AttentionReason,
+    primaryLabel: String = "Try again",
     onRetry: (() -> Unit)? = null,
+    secondaryLabel: String = "Dismiss",
+    onSecondary: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -91,14 +94,14 @@ fun AttentionBannerCard(
                         onClick = onRetry,
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text("Try again")
+                        Text(primaryLabel)
                     }
                 }
                 OutlinedButton(
-                    onClick = onDismiss,
+                    onClick = onSecondary ?: onDismiss,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text("Dismiss")
+                    Text(secondaryLabel)
                 }
             }
         }

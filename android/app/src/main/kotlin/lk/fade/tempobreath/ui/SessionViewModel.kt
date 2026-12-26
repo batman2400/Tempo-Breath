@@ -21,15 +21,20 @@ import lk.fade.tempobreath.engine.model.PauseReason
 import lk.fade.tempobreath.engine.model.SessionDraft
 import lk.fade.tempobreath.engine.model.SessionId
 import lk.fade.tempobreath.engine.model.SessionSummary
+import lk.fade.tempobreath.engine.model.StepSourceType
 import lk.fade.tempobreath.engine.session.LifecyclePhase
 import lk.fade.tempobreath.engine.session.NavigationCommand
 import lk.fade.tempobreath.engine.session.SessionState
+import lk.fade.tempobreath.output.OutputReadiness
+import lk.fade.tempobreath.sensors.SensorDiagnosticsSnapshot
 
 /** Immutable UI state observed by Compose screens S01-S12. */
 data class SessionUiState(
     val onboardingCompleted: Boolean = false,
     val draft: SessionDraft = SessionDraft(),
     val session: SessionState = SessionState(),
+    val outputReadiness: OutputReadiness = OutputReadiness(audioReady = true, hapticAvailable = true),
+    val hasAccelerometer: Boolean = true,
     val loadedSummary: SessionSummary? = null,
     val summaryLoadFailed: Boolean = false,
     val localAttention: AttentionReason? = null,
@@ -43,26 +48,43 @@ class SessionViewModel(
 ) : ViewModel() {
 
     private val controller = container.sessionController
-    private val draftState = MutableStateFlow(SessionDraft())
+    private val draftState = MutableStateFlow(
+        SessionDraft(
+            sourceType = container.defaultSourceType,
+            ghostCueEnabled = false, // Phase 3 baseline keeps Ghost Cue fading off until Phase 4
+        ),
+    )
     private val loadedSummaryState = MutableStateFlow<SessionSummary?>(null)
     private val summaryLoadFailedState = MutableStateFlow(false)
     private val localAttentionState = MutableStateFlow<AttentionReason?>(null)
+    private val fallbackReadiness = MutableStateFlow(
+        OutputReadiness(audioReady = true, hapticAvailable = true),
+    )
 
     private var tickerJob: Job? = null
 
     val navigationEvents: SharedFlow<NavigationCommand> = controller.navigation
 
+    val sensorDiagnostics: StateFlow<SensorDiagnosticsSnapshot> =
+        container.accelerometerSource.diagnostics
+
+    private val outputReadinessFlow: StateFlow<OutputReadiness> =
+        container.cuePlayer?.readiness ?: fallbackReadiness
+
     val uiState: StateFlow<SessionUiState> = combine(
         container.onboardingCompleted,
         draftState,
         controller.state,
-        loadedSummaryState,
-        combine(summaryLoadFailedState, localAttentionState) { failed, local -> failed to local },
-    ) { onboarded, draft, session, summary, (summaryFailed, localAttention) ->
+        outputReadinessFlow,
+        combine(loadedSummaryState, summaryLoadFailedState, localAttentionState) { s, f, a -> Triple(s, f, a) },
+    ) { onboarded, draft, session, readiness, (summary, summaryFailed, localAttention) ->
         SessionUiState(
             onboardingCompleted = onboarded,
             draft = draft,
             session = session,
+            outputReadiness = readiness,
+            hasAccelerometer = container.accelerometerSource.hasAccelerometer ||
+                draft.sourceType != StepSourceType.LIVE_ACCELEROMETER,
             loadedSummary = summary,
             summaryLoadFailed = summaryFailed,
             localAttention = localAttention,
@@ -74,6 +96,9 @@ class SessionViewModel(
             onboardingCompleted = container.onboardingCompleted.value,
             draft = draftState.value,
             session = controller.state.value,
+            outputReadiness = outputReadinessFlow.value,
+            hasAccelerometer = container.accelerometerSource.hasAccelerometer ||
+                draftState.value.sourceType != StepSourceType.LIVE_ACCELEROMETER,
         ),
     )
 
@@ -109,6 +134,10 @@ class SessionViewModel(
         container.onboardingCompleted.value = true
     }
 
+    fun refreshOutputReadiness() {
+        container.cuePlayer?.refreshReadiness()
+    }
+
     fun updateRatio(ratio: BreathingRatio) {
         draftState.value = draftState.value.copy(ratio = ratio)
     }
@@ -118,30 +147,112 @@ class SessionViewModel(
     }
 
     fun updateGhostCue(enabled: Boolean) {
+        // Phase 3 baseline keeps Ghost Cue fading off; preserved for Phase 4 wiring.
         draftState.value = draftState.value.copy(ghostCueEnabled = enabled)
     }
 
+    fun togglePreview() {
+        val player = container.cuePlayer ?: return
+        if (player.readiness.value.isPreviewPlaying) {
+            player.stopPreview()
+        } else {
+            val draft = draftState.value
+            player.startPreview(draft.ratio, draft.cueChannel)
+        }
+    }
+
+    fun stopPreview() {
+        container.cuePlayer?.stopPreview()
+    }
+
     fun resetDraftOnBack() {
-        draftState.value = SessionDraft()
+        stopPreview()
+        draftState.value = SessionDraft(
+            sourceType = container.defaultSourceType,
+            ghostCueEnabled = false,
+        )
         localAttentionState.value = null
     }
 
+    /**
+     * Validates non-permission prerequisites before starting a live or synthetic session.
+     * Returns an [AttentionReason] if blocked, or null when ready to launch.
+     */
+    fun validateLocalPrerequisites(): AttentionReason? {
+        val draft = draftState.value
+        val readiness = outputReadinessFlow.value
+        if (draft.sourceType == StepSourceType.LIVE_ACCELEROMETER &&
+            !container.accelerometerSource.hasAccelerometer
+        ) {
+            return AttentionReason.NO_ACCELEROMETER
+        }
+        if ((draft.cueChannel == CueChannel.AUDIO || draft.cueChannel == CueChannel.BOTH) &&
+            !readiness.audioReady
+        ) {
+            return AttentionReason.AUDIO_NOT_READY
+        }
+        if (!readiness.isChannelSupported(draft.cueChannel)) {
+            return AttentionReason.NO_CUE_CHANNEL
+        }
+        return null
+    }
+
+    fun reportAttention(reason: AttentionReason) {
+        localAttentionState.value = reason
+    }
+
+    /** Starts Run/Walk after permission and prerequisite checks have passed. */
     fun startRunWalk() {
         if (controller.state.value.isStartDisabled) return
+        stopPreview()
+        refreshOutputReadiness()
+
+        val failure = validateLocalPrerequisites()
+        if (failure != null) {
+            localAttentionState.value = failure
+            return
+        }
+
         localAttentionState.value = null
+        val draft = draftState.value
         viewModelScope.launch {
-            controller.startSession(draftState.value)
+            val startedId = controller.startSession(draft)
+            if (startedId != null && draft.sourceType == StepSourceType.LIVE_ACCELEROMETER) {
+                val startedService = container.liveServiceBridge.startLiveTracking(startedId)
+                if (!startedService) {
+                    controller.pause(PauseReason.USER_PAUSED)
+                    controller.confirmDiscard()
+                    localAttentionState.value = AttentionReason.SERVICE_START_FAILED
+                }
+            }
+        }
+    }
+
+    fun requestMidSessionRatioChange(newRatio: BreathingRatio) {
+        viewModelScope.launch {
+            controller.requestRatioChange(newRatio)
         }
     }
 
     fun pause(reason: PauseReason = PauseReason.USER_PAUSED) {
         viewModelScope.launch {
             controller.pause(reason)
+            container.liveServiceBridge.stopLiveTracking()
         }
     }
 
     fun resume() {
+        refreshOutputReadiness()
+        val state = controller.state.value
+        val activeId = state.sessionId ?: return
         viewModelScope.launch {
+            if (state.draft.sourceType == StepSourceType.LIVE_ACCELEROMETER) {
+                val started = container.liveServiceBridge.startLiveTracking(activeId)
+                if (!started) {
+                    localAttentionState.value = AttentionReason.SERVICE_START_FAILED
+                    return@launch
+                }
+            }
             controller.resume()
         }
     }
@@ -149,6 +260,7 @@ class SessionViewModel(
     fun finish() {
         viewModelScope.launch {
             controller.finish()
+            container.liveServiceBridge.stopLiveTracking()
         }
     }
 
@@ -161,6 +273,7 @@ class SessionViewModel(
     fun confirmDiscard() {
         viewModelScope.launch {
             controller.confirmDiscard()
+            container.liveServiceBridge.stopLiveTracking()
         }
     }
 
@@ -195,6 +308,18 @@ class SessionViewModel(
     fun clearLoadedSummary() {
         loadedSummaryState.value = null
         summaryLoadFailedState.value = false
+    }
+
+    fun startSensorDiagnostics() {
+        container.accelerometerSource.start { /* observed via sensorDiagnostics flow */ }
+    }
+
+    fun stopSensorDiagnostics() {
+        container.accelerometerSource.stop()
+    }
+
+    fun resetSensorDiagnostics() {
+        container.accelerometerSource.resetDiagnostics()
     }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {

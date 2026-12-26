@@ -1,6 +1,9 @@
 package lk.fade.tempobreath.engine.session
 
+import lk.fade.tempobreath.engine.cues.PhaseTracker
+import lk.fade.tempobreath.engine.cues.PhaseTrackerState
 import lk.fade.tempobreath.engine.model.AttentionReason
+import lk.fade.tempobreath.engine.model.BreathingRatio
 import lk.fade.tempobreath.engine.model.Cue
 import lk.fade.tempobreath.engine.model.EngineConfig
 import lk.fade.tempobreath.engine.model.PauseReason
@@ -42,17 +45,31 @@ data class SessionState(
     val lastObservedMonotonicNs: Long = 0L,
     val totalStepsDetected: Int = 0,
     val currentCadenceSpm: Int? = null,
-    val currentCuePhase: Phase? = null,
-    val stepInPhase: Int? = null,
-    val totalStepsInPhase: Int? = null,
-    val cycleAnchorStepIndex: Long? = null,
-    val cycleNumber: Long = 0L,
+    val phaseTracker: PhaseTrackerState = PhaseTrackerState(),
+    val lastSignalLossReason: SignalLossReason? = null,
     val pauseReason: PauseReason? = null,
     val attentionReason: AttentionReason? = null,
     val pendingSummary: SessionSummary? = null,
     val savedSessionId: SessionId? = null,
     val configVersion: String = EngineConfig().version,
 ) {
+    val activeRatio: BreathingRatio
+        get() = phaseTracker.activeRatio
+
+    val pendingRatio: BreathingRatio?
+        get() = phaseTracker.pendingRatio
+
+    val currentCuePhase: Phase?
+        get() = phaseTracker.currentPhase
+
+    val stepInPhase: Int?
+        get() = phaseTracker.stepInPhase
+
+    val totalStepsInPhase: Int?
+        get() = phaseTracker.totalStepsInPhase
+
+    val cycleNumber: Long
+        get() = phaseTracker.cycleNumber
     /** Active workout duration in nanoseconds, strictly excluding paused intervals and wall-clock jumps. */
     val activeDurationNs: Long
         get() {
@@ -120,6 +137,11 @@ sealed interface SessionEvent {
         val generation: Long,
         val atMonotonicNs: Long,
         val reason: SignalLossReason,
+    ) : SessionEvent
+
+    data class RatioChangeRequested(
+        val sessionId: SessionId,
+        val newRatio: BreathingRatio,
     ) : SessionEvent
 
     data class PauseRequested(
@@ -209,6 +231,7 @@ class SessionReducer(
         is SessionEvent.ClockTick -> onClockTick(state, event)
         is SessionEvent.StepReceived -> onStepReceived(state, event)
         is SessionEvent.SignalLost -> onSignalLost(state, event)
+        is SessionEvent.RatioChangeRequested -> onRatioChangeRequested(state, event)
         is SessionEvent.PauseRequested -> onPauseRequested(state, event)
         is SessionEvent.ResumeRequested -> onResumeRequested(state, event)
         is SessionEvent.FinishRequested -> onFinishRequested(state, event)
@@ -234,6 +257,7 @@ class SessionReducer(
             sessionId = event.sessionId,
             generation = nextGeneration,
             draft = event.draft,
+            phaseTracker = PhaseTrackerState(activeRatio = event.draft.ratio),
             startedAtEpochMs = event.atWallEpochMs,
             segmentStartMonotonicNs = null,
             accumulatedActiveNs = 0L,
@@ -353,10 +377,8 @@ class SessionReducer(
                         lastObservedMonotonicNs = nowNs,
                         totalStepsDetected = newStepCount,
                         currentCadenceSpm = null,
-                        currentCuePhase = null,
-                        stepInPhase = null,
-                        totalStepsInPhase = null,
-                        cycleAnchorStepIndex = null,
+                        phaseTracker = PhaseTracker.reset(state.phaseTracker),
+                        lastSignalLossReason = SignalLossReason.HIGH_DISPERSION,
                     ),
                     effects = listOf(SessionEffect.CancelOutput(event.sessionId, nextGeneration)),
                 )
@@ -369,18 +391,12 @@ class SessionReducer(
             )
         }
 
-        val ratio = state.draft.ratio
-        val anchor = state.cycleAnchorStepIndex ?: event.step.index
-        val relativeIndex = (event.step.index - anchor).coerceAtLeast(0L)
-        val cycleLen = ratio.cycleSteps.toLong()
-        val offset = (relativeIndex % cycleLen).toInt()
-        val cycleNum = (relativeIndex / cycleLen) + 1L
-
-        val (cuePhase, stepInPhase, phaseLen) = if (offset < ratio.inhaleSteps) {
-            Triple(Phase.INHALE, offset + 1, ratio.inhaleSteps)
-        } else {
-            Triple(Phase.EXHALE, offset - ratio.inhaleSteps + 1, ratio.exhaleSteps)
-        }
+        val phaseResult = PhaseTracker.onLockedStep(
+            state = state.phaseTracker,
+            sessionId = event.sessionId,
+            generation = state.generation,
+            step = event.step,
+        )
 
         val cadenceSpm = if (event.step.periodNs > 0L) {
             (60_000_000_000.0 / event.step.periodNs.toDouble()).roundToInt()
@@ -388,46 +404,39 @@ class SessionReducer(
             state.currentCadenceSpm
         }
 
-        // Schedule one step ahead when the next step opens inhale or exhale (Phase 1 baseline for cancellation checks).
-        val nextRelative = relativeIndex + 1L
-        val nextOffset = (nextRelative % cycleLen).toInt()
-        val nextCycleNum = (nextRelative / cycleLen) + 1L
-        val nextBoundaryPhase = when (nextOffset) {
-            0 -> Phase.INHALE
-            ratio.inhaleSteps -> Phase.EXHALE
-            else -> null
-        }
-
-        val effects = if (nextBoundaryPhase != null && event.step.periodNs > 0L) {
-            listOf(
-                SessionEffect.EnqueueCue(
-                    cue = Cue(
-                        sessionId = event.sessionId.value,
-                        generation = state.generation,
-                        cycle = nextCycleNum,
-                        phase = nextBoundaryPhase,
-                        intendedStep = event.step.index + 1L,
-                        targetNs = event.step.tNs + event.step.periodNs,
-                    ),
-                    channel = state.draft.cueChannel,
-                ),
-            )
-        } else {
-            emptyList()
-        }
+        val effects = phaseResult.scheduledCue?.let { cue ->
+            listOf(SessionEffect.EnqueueCue(cue = cue, channel = state.draft.cueChannel))
+        } ?: emptyList()
 
         val nextState = state.copy(
             phase = LifecyclePhase.GUIDING,
             lastObservedMonotonicNs = nowNs,
             totalStepsDetected = newStepCount,
             currentCadenceSpm = cadenceSpm,
-            currentCuePhase = cuePhase,
-            stepInPhase = stepInPhase,
-            totalStepsInPhase = phaseLen,
-            cycleAnchorStepIndex = anchor,
-            cycleNumber = cycleNum,
+            phaseTracker = phaseResult.state,
+            lastSignalLossReason = null,
         )
         return ReduceResult(nextState, effects)
+    }
+
+    private fun onRatioChangeRequested(
+        state: SessionState,
+        event: SessionEvent.RatioChangeRequested,
+    ): ReduceResult {
+        if (state.sessionId != event.sessionId) return ReduceResult(state)
+        if (state.phase != LifecyclePhase.FINDING &&
+            state.phase != LifecyclePhase.GUIDING &&
+            state.phase != LifecyclePhase.PAUSED
+        ) {
+            return ReduceResult(state)
+        }
+        val updatedTracker = PhaseTracker.requestRatioChange(state.phaseTracker, event.newRatio)
+        return ReduceResult(
+            state = state.copy(
+                phaseTracker = updatedTracker,
+                draft = state.draft.copy(ratio = updatedTracker.activeRatio),
+            ),
+        )
     }
 
     private fun onSignalLost(
@@ -447,10 +456,8 @@ class SessionReducer(
                 generation = nextGeneration,
                 lastObservedMonotonicNs = nowNs,
                 currentCadenceSpm = null,
-                currentCuePhase = null,
-                stepInPhase = null,
-                totalStepsInPhase = null,
-                cycleAnchorStepIndex = null,
+                phaseTracker = PhaseTracker.reset(state.phaseTracker),
+                lastSignalLossReason = event.reason,
             ),
             effects = listOf(SessionEffect.CancelOutput(event.sessionId, nextGeneration)),
         )
@@ -476,10 +483,7 @@ class SessionReducer(
             accumulatedActiveNs = foldedActiveNs,
             lastObservedMonotonicNs = maxOf(state.lastObservedMonotonicNs, event.atMonotonicNs),
             currentCadenceSpm = null,
-            currentCuePhase = null,
-            stepInPhase = null,
-            totalStepsInPhase = null,
-            cycleAnchorStepIndex = null,
+            phaseTracker = PhaseTracker.reset(state.phaseTracker),
             pauseReason = event.reason,
         )
         return ReduceResult(
@@ -532,7 +536,7 @@ class SessionReducer(
             sessionId = event.sessionId,
             mode = state.draft.mode,
             sourceType = state.draft.sourceType,
-            ratio = state.draft.ratio,
+            ratio = state.activeRatio,
             cueChannel = state.draft.cueChannel,
             ghostCueEnabled = state.draft.ghostCueEnabled,
             startedAtEpochMs = state.startedAtEpochMs ?: 0L,
@@ -548,10 +552,7 @@ class SessionReducer(
             accumulatedActiveNs = foldedActiveNs,
             lastObservedMonotonicNs = maxOf(state.lastObservedMonotonicNs, event.atMonotonicNs),
             currentCadenceSpm = null,
-            currentCuePhase = null,
-            stepInPhase = null,
-            totalStepsInPhase = null,
-            cycleAnchorStepIndex = null,
+            phaseTracker = PhaseTracker.reset(state.phaseTracker),
             pauseReason = null,
             pendingSummary = summary,
         )

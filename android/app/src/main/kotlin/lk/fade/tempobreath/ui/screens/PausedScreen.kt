@@ -39,6 +39,7 @@ import lk.fade.tempobreath.engine.session.SessionState
 @Composable
 fun PausedScreen(
     state: SessionState,
+    audioRouteLabel: String,
     onResume: () -> Unit,
     onFinish: () -> Unit,
     onRetrySave: () -> Unit,
@@ -92,7 +93,7 @@ fun PausedScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "Output channel: ${state.draft.cueChannel.displayName} · Pattern ${state.draft.ratio.label}",
+                            text = "Output: ${state.draft.cueChannel.displayName} · $audioRouteLabel · Pattern ${state.activeRatio.label}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

@@ -8,7 +8,9 @@ class TempoBreathApplication : Application() {
     @Volatile
     private var overrideContainer: AppContainer? = null
 
-    private val defaultContainer: AppContainer by lazy { AppContainer() }
+    private val defaultContainer: AppContainer by lazy {
+        AppContainer(appContext = applicationContext)
+    }
 
     val container: AppContainer
         get() = overrideContainer ?: defaultContainer
