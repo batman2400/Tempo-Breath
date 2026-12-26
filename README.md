@@ -2,7 +2,42 @@
 
 An offline Android prototype for practising breathing rhythms while walking or running. The phone estimates when your next step will land and schedules a sound or vibration. Ghost Cue leaves more cycles quiet as your pace settles. The summary describes step cadence and signal coverage. The app cannot sense breathing.
 
-**Project status — design and build guide.** The Android project, APK and measured device results are still outstanding. The first milestone is a real walk with a front-pocket phone, a pace change and a reliable stop.
+**Project status — Phase 0 scaffold in progress.** The `android/` Gradle project (`:app` and `:engine`) is scaffolded and `:engine:test` passes. Android SDK build/lint, APK install, second-checkout verification, and measured device results are still pending. The first milestone is a real walk with a front-pocket phone, a pace change and a reliable stop.
+
+## Build and tool versions
+
+The Android project lives under `android/` (no nested Git repository). Exact pinned versions are maintained in [libs.versions.toml](android/gradle/libs.versions.toml) and [gradle-wrapper.properties](android/gradle/wrapper/gradle-wrapper.properties):
+
+| Tool / dependency | Pinned version |
+|---|---|
+| Gradle wrapper | `8.13` (`bin`) |
+| Android Gradle Plugin (AGP) | `8.10.1` |
+| Kotlin & Compose compiler plugin | `2.1.21` |
+| KSP | `2.1.21-2.0.1` |
+| Android SDK | `minSdk 29`, `compileSdk 36`, `targetSdk 36` |
+| JDK | JDK 17+ (verified locally with JBR `17.0.11`; Android Studio bundled JDK supported) |
+| Jetpack Compose BOM | `2025.05.01` |
+| AndroidX Core KTX / Activity Compose | `1.16.0` / `1.10.1` |
+| Lifecycle / Navigation Compose | `2.9.0` / `2.9.0` |
+| Kotlinx Coroutines | `1.10.2` |
+| Room (runtime, ktx, compiler, testing) | `2.7.1` |
+| Preferences DataStore | `1.1.7` |
+| JUnit / AndroidX JUnit / Espresso | `4.13.2` / `1.2.1` / `3.6.1` |
+
+### Local build commands (PowerShell)
+
+Install Android Studio with **SDK Platform 36**, **Build Tools**, and **Platform Tools**, ensure `JAVA_HOME` points to a compatible JDK 17+ (such as Android Studio's bundled JDK), and ensure `ANDROID_HOME` (or git-ignored `android/local.properties`) points to the Android SDK. From the repository root:
+
+```powershell
+Set-Location android
+.\gradlew.bat --version
+.\gradlew.bat projects
+.\gradlew.bat :engine:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+.\gradlew.bat :app:connectedDebugAndroidTest
+.\gradlew.bat :app:installDebug
+```
+
+The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk` (git-ignored).
 
 ## Start here
 

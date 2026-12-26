@@ -1,0 +1,703 @@
+package lk.fade.tempobreath.engine.session
+
+import lk.fade.tempobreath.engine.model.AttentionReason
+import lk.fade.tempobreath.engine.model.Cue
+import lk.fade.tempobreath.engine.model.EngineConfig
+import lk.fade.tempobreath.engine.model.PauseReason
+import lk.fade.tempobreath.engine.model.Phase
+import lk.fade.tempobreath.engine.model.SessionDraft
+import lk.fade.tempobreath.engine.model.SessionId
+import lk.fade.tempobreath.engine.model.SessionMode
+import lk.fade.tempobreath.engine.model.SessionSummary
+import lk.fade.tempobreath.engine.model.SignalLossReason
+import lk.fade.tempobreath.engine.model.Step
+import lk.fade.tempobreath.engine.model.StepSourceType
+import kotlin.math.roundToInt
+
+/**
+ * States from app-flow.md#session-reducer.
+ */
+enum class LifecyclePhase {
+    IDLE,
+    PREPARING,
+    FINDING,
+    GUIDING,
+    TIMING,
+    PAUSED,
+    ENDING,
+    SAVING,
+    SAVED,
+    SAVE_FAILED,
+}
+
+/** Immutable state snapshot owned exclusively by the serial session reducer. */
+data class SessionState(
+    val phase: LifecyclePhase = LifecyclePhase.IDLE,
+    val sessionId: SessionId? = null,
+    val generation: Long = 0L,
+    val draft: SessionDraft = SessionDraft(),
+    val startedAtEpochMs: Long? = null,
+    val segmentStartMonotonicNs: Long? = null,
+    val accumulatedActiveNs: Long = 0L,
+    val lastObservedMonotonicNs: Long = 0L,
+    val totalStepsDetected: Int = 0,
+    val currentCadenceSpm: Int? = null,
+    val currentCuePhase: Phase? = null,
+    val stepInPhase: Int? = null,
+    val totalStepsInPhase: Int? = null,
+    val cycleAnchorStepIndex: Long? = null,
+    val cycleNumber: Long = 0L,
+    val pauseReason: PauseReason? = null,
+    val attentionReason: AttentionReason? = null,
+    val pendingSummary: SessionSummary? = null,
+    val savedSessionId: SessionId? = null,
+    val configVersion: String = EngineConfig().version,
+) {
+    /** Active workout duration in nanoseconds, strictly excluding paused intervals and wall-clock jumps. */
+    val activeDurationNs: Long
+        get() {
+            val segStart = segmentStartMonotonicNs ?: return accumulatedActiveNs
+            val delta = (lastObservedMonotonicNs - segStart).coerceAtLeast(0L)
+            return accumulatedActiveNs + delta
+        }
+
+    val activeDurationMs: Long
+        get() = activeDurationNs / 1_000_000L
+
+    val isStartDisabled: Boolean
+        get() = phase != LifecyclePhase.IDLE
+
+    val isFinishEnabled: Boolean
+        get() = phase == LifecyclePhase.FINDING ||
+            phase == LifecyclePhase.GUIDING ||
+            phase == LifecyclePhase.TIMING ||
+            phase == LifecyclePhase.PAUSED
+
+    val isSynthetic: Boolean
+        get() = draft.sourceType != StepSourceType.LIVE_ACCELEROMETER
+
+    val hasLiveOwner: Boolean
+        get() = phase != LifecyclePhase.IDLE && phase != LifecyclePhase.SAVED
+}
+
+/** Input commands and asynchronous results accepted by [SessionReducer]. */
+sealed interface SessionEvent {
+    data class StartRequested(
+        val sessionId: SessionId,
+        val draft: SessionDraft,
+        val atMonotonicNs: Long,
+        val atWallEpochMs: Long,
+    ) : SessionEvent
+
+    data class PrepareSucceeded(
+        val sessionId: SessionId,
+        val atMonotonicNs: Long,
+        val atWallEpochMs: Long,
+    ) : SessionEvent
+
+    data class PrepareFailed(
+        val sessionId: SessionId,
+        val reason: AttentionReason,
+    ) : SessionEvent
+
+    data class PrepareCancelled(
+        val sessionId: SessionId,
+    ) : SessionEvent
+
+    data class ClockTick(
+        val sessionId: SessionId,
+        val atMonotonicNs: Long,
+    ) : SessionEvent
+
+    data class StepReceived(
+        val sessionId: SessionId,
+        val generation: Long,
+        val step: Step,
+    ) : SessionEvent
+
+    data class SignalLost(
+        val sessionId: SessionId,
+        val generation: Long,
+        val atMonotonicNs: Long,
+        val reason: SignalLossReason,
+    ) : SessionEvent
+
+    data class PauseRequested(
+        val sessionId: SessionId,
+        val reason: PauseReason,
+        val atMonotonicNs: Long,
+    ) : SessionEvent
+
+    data class ResumeRequested(
+        val sessionId: SessionId,
+        val atMonotonicNs: Long,
+    ) : SessionEvent
+
+    data class FinishRequested(
+        val sessionId: SessionId,
+        val atMonotonicNs: Long,
+    ) : SessionEvent
+
+    /** Dispatched after output cancellation and input stop complete in [LifecyclePhase.ENDING]. */
+    data class FinishCleanupCompleted(
+        val sessionId: SessionId,
+    ) : SessionEvent
+
+    data class SaveCommitted(
+        val sessionId: SessionId,
+        val summary: SessionSummary,
+    ) : SessionEvent
+
+    data class SaveFailed(
+        val sessionId: SessionId,
+        val reason: String,
+    ) : SessionEvent
+
+    data class RetrySaveRequested(
+        val sessionId: SessionId,
+    ) : SessionEvent
+
+    data class DiscardConfirmed(
+        val sessionId: SessionId,
+    ) : SessionEvent
+
+    data class SummaryOpened(
+        val sessionId: SessionId,
+    ) : SessionEvent
+
+    data object DismissAttention : SessionEvent
+}
+
+/** Side effects emitted in strict execution order by [SessionReducer]. */
+sealed interface SessionEffect {
+    data class ValidateStart(val sessionId: SessionId, val draft: SessionDraft) : SessionEffect
+    data class StartInput(val sessionId: SessionId, val generation: Long, val sourceType: StepSourceType) : SessionEffect
+    data class StopInput(val sessionId: SessionId) : SessionEffect
+    data class EnqueueCue(val cue: Cue, val channel: lk.fade.tempobreath.engine.model.CueChannel) : SessionEffect
+    data class CancelOutput(val sessionId: SessionId, val newGeneration: Long) : SessionEffect
+    data class CompleteFinishCleanup(val sessionId: SessionId) : SessionEffect
+    data class PersistSummary(val summary: SessionSummary) : SessionEffect
+    data class NavigateToActive(val sessionId: SessionId) : SessionEffect
+    data class NavigateToPaused(val sessionId: SessionId) : SessionEffect
+    data class NavigateToSummary(val sessionId: SessionId) : SessionEffect
+    data object NavigateToHome : SessionEffect
+}
+
+data class ReduceResult(
+    val state: SessionState,
+    val effects: List<SessionEffect> = emptyList(),
+)
+
+/**
+ * Pure, deterministic serial reducer implementing the state machine in app-flow.md.
+ *
+ * Invariants:
+ * 1. Rejects all events for a non-matching sessionId.
+ * 2. Rejects step/signal events carrying an old generation token.
+ * 3. Always emits [SessionEffect.CancelOutput] before any screen navigation or persistence effect.
+ * 4. Models active duration strictly from monotonic active segments, independent of paused/wall time.
+ * 5. Makes repeated Start and Finish requests harmless no-ops.
+ */
+class SessionReducer(
+    private val config: EngineConfig = EngineConfig(),
+) {
+    fun reduce(state: SessionState, event: SessionEvent): ReduceResult = when (event) {
+        is SessionEvent.StartRequested -> onStartRequested(state, event)
+        is SessionEvent.PrepareSucceeded -> onPrepareSucceeded(state, event)
+        is SessionEvent.PrepareFailed -> onPrepareFailed(state, event)
+        is SessionEvent.PrepareCancelled -> onPrepareCancelled(state, event)
+        is SessionEvent.ClockTick -> onClockTick(state, event)
+        is SessionEvent.StepReceived -> onStepReceived(state, event)
+        is SessionEvent.SignalLost -> onSignalLost(state, event)
+        is SessionEvent.PauseRequested -> onPauseRequested(state, event)
+        is SessionEvent.ResumeRequested -> onResumeRequested(state, event)
+        is SessionEvent.FinishRequested -> onFinishRequested(state, event)
+        is SessionEvent.FinishCleanupCompleted -> onFinishCleanupCompleted(state, event)
+        is SessionEvent.SaveCommitted -> onSaveCommitted(state, event)
+        is SessionEvent.SaveFailed -> onSaveFailed(state, event)
+        is SessionEvent.RetrySaveRequested -> onRetrySaveRequested(state, event)
+        is SessionEvent.DiscardConfirmed -> onDiscardConfirmed(state, event)
+        is SessionEvent.SummaryOpened -> onSummaryOpened(state, event)
+        SessionEvent.DismissAttention -> onDismissAttention(state)
+    }
+
+    private fun onStartRequested(
+        state: SessionState,
+        event: SessionEvent.StartRequested,
+    ): ReduceResult {
+        if (state.phase != LifecyclePhase.IDLE) {
+            return ReduceResult(state)
+        }
+        val nextGeneration = state.generation + 1L
+        val nextState = SessionState(
+            phase = LifecyclePhase.PREPARING,
+            sessionId = event.sessionId,
+            generation = nextGeneration,
+            draft = event.draft,
+            startedAtEpochMs = event.atWallEpochMs,
+            segmentStartMonotonicNs = null,
+            accumulatedActiveNs = 0L,
+            lastObservedMonotonicNs = event.atMonotonicNs,
+            configVersion = config.version,
+        )
+        return ReduceResult(
+            state = nextState,
+            effects = listOf(SessionEffect.ValidateStart(event.sessionId, event.draft)),
+        )
+    }
+
+    private fun onPrepareSucceeded(
+        state: SessionState,
+        event: SessionEvent.PrepareSucceeded,
+    ): ReduceResult {
+        if (state.phase != LifecyclePhase.PREPARING || state.sessionId != event.sessionId) {
+            return ReduceResult(state)
+        }
+        val nextPhase = when (state.draft.mode) {
+            SessionMode.RUN_WALK, SessionMode.DEMO -> LifecyclePhase.FINDING
+            SessionMode.GYM, SessionMode.RECOVERY -> LifecyclePhase.TIMING
+        }
+        val nextState = state.copy(
+            phase = nextPhase,
+            startedAtEpochMs = event.atWallEpochMs,
+            segmentStartMonotonicNs = event.atMonotonicNs,
+            lastObservedMonotonicNs = maxOf(state.lastObservedMonotonicNs, event.atMonotonicNs),
+            attentionReason = null,
+        )
+        val effects = buildList {
+            if (nextPhase == LifecyclePhase.FINDING) {
+                add(SessionEffect.StartInput(event.sessionId, nextState.generation, state.draft.sourceType))
+            }
+            add(SessionEffect.NavigateToActive(event.sessionId))
+        }
+        return ReduceResult(nextState, effects)
+    }
+
+    private fun onPrepareFailed(
+        state: SessionState,
+        event: SessionEvent.PrepareFailed,
+    ): ReduceResult {
+        if (state.phase != LifecyclePhase.PREPARING || state.sessionId != event.sessionId) {
+            return ReduceResult(state)
+        }
+        val nextGeneration = state.generation + 1L
+        val nextState = SessionState(
+            phase = LifecyclePhase.IDLE,
+            sessionId = null,
+            generation = nextGeneration,
+            draft = state.draft,
+            attentionReason = event.reason,
+            configVersion = config.version,
+        )
+        return ReduceResult(
+            state = nextState,
+            effects = listOf(SessionEffect.CancelOutput(event.sessionId, nextGeneration)),
+        )
+    }
+
+    private fun onPrepareCancelled(
+        state: SessionState,
+        event: SessionEvent.PrepareCancelled,
+    ): ReduceResult {
+        if (state.phase != LifecyclePhase.PREPARING || state.sessionId != event.sessionId) {
+            return ReduceResult(state)
+        }
+        val nextGeneration = state.generation + 1L
+        return ReduceResult(
+            state = SessionState(
+                phase = LifecyclePhase.IDLE,
+                sessionId = null,
+                generation = nextGeneration,
+                draft = state.draft,
+                configVersion = config.version,
+            ),
+            effects = listOf(SessionEffect.CancelOutput(event.sessionId, nextGeneration)),
+        )
+    }
+
+    private fun onClockTick(
+        state: SessionState,
+        event: SessionEvent.ClockTick,
+    ): ReduceResult {
+        if (state.sessionId != event.sessionId) return ReduceResult(state)
+        if (state.phase != LifecyclePhase.FINDING &&
+            state.phase != LifecyclePhase.GUIDING &&
+            state.phase != LifecyclePhase.TIMING
+        ) {
+            return ReduceResult(state)
+        }
+        val clampedNow = maxOf(state.lastObservedMonotonicNs, event.atMonotonicNs)
+        return ReduceResult(state.copy(lastObservedMonotonicNs = clampedNow))
+    }
+
+    private fun onStepReceived(
+        state: SessionState,
+        event: SessionEvent.StepReceived,
+    ): ReduceResult {
+        if (state.sessionId != event.sessionId) return ReduceResult(state)
+        if (state.generation != event.generation) return ReduceResult(state)
+        if (state.phase != LifecyclePhase.FINDING && state.phase != LifecyclePhase.GUIDING) {
+            return ReduceResult(state)
+        }
+
+        val nowNs = maxOf(state.lastObservedMonotonicNs, event.step.tNs)
+        val newStepCount = state.totalStepsDetected + 1
+
+        if (!event.step.locked) {
+            if (state.phase == LifecyclePhase.GUIDING) {
+                val nextGeneration = state.generation + 1L
+                return ReduceResult(
+                    state = state.copy(
+                        phase = LifecyclePhase.FINDING,
+                        generation = nextGeneration,
+                        lastObservedMonotonicNs = nowNs,
+                        totalStepsDetected = newStepCount,
+                        currentCadenceSpm = null,
+                        currentCuePhase = null,
+                        stepInPhase = null,
+                        totalStepsInPhase = null,
+                        cycleAnchorStepIndex = null,
+                    ),
+                    effects = listOf(SessionEffect.CancelOutput(event.sessionId, nextGeneration)),
+                )
+            }
+            return ReduceResult(
+                state = state.copy(
+                    lastObservedMonotonicNs = nowNs,
+                    totalStepsDetected = newStepCount,
+                ),
+            )
+        }
+
+        val ratio = state.draft.ratio
+        val anchor = state.cycleAnchorStepIndex ?: event.step.index
+        val relativeIndex = (event.step.index - anchor).coerceAtLeast(0L)
+        val cycleLen = ratio.cycleSteps.toLong()
+        val offset = (relativeIndex % cycleLen).toInt()
+        val cycleNum = (relativeIndex / cycleLen) + 1L
+
+        val (cuePhase, stepInPhase, phaseLen) = if (offset < ratio.inhaleSteps) {
+            Triple(Phase.INHALE, offset + 1, ratio.inhaleSteps)
+        } else {
+            Triple(Phase.EXHALE, offset - ratio.inhaleSteps + 1, ratio.exhaleSteps)
+        }
+
+        val cadenceSpm = if (event.step.periodNs > 0L) {
+            (60_000_000_000.0 / event.step.periodNs.toDouble()).roundToInt()
+        } else {
+            state.currentCadenceSpm
+        }
+
+        // Schedule one step ahead when the next step opens inhale or exhale (Phase 1 baseline for cancellation checks).
+        val nextRelative = relativeIndex + 1L
+        val nextOffset = (nextRelative % cycleLen).toInt()
+        val nextCycleNum = (nextRelative / cycleLen) + 1L
+        val nextBoundaryPhase = when (nextOffset) {
+            0 -> Phase.INHALE
+            ratio.inhaleSteps -> Phase.EXHALE
+            else -> null
+        }
+
+        val effects = if (nextBoundaryPhase != null && event.step.periodNs > 0L) {
+            listOf(
+                SessionEffect.EnqueueCue(
+                    cue = Cue(
+                        sessionId = event.sessionId.value,
+                        generation = state.generation,
+                        cycle = nextCycleNum,
+                        phase = nextBoundaryPhase,
+                        intendedStep = event.step.index + 1L,
+                        targetNs = event.step.tNs + event.step.periodNs,
+                    ),
+                    channel = state.draft.cueChannel,
+                ),
+            )
+        } else {
+            emptyList()
+        }
+
+        val nextState = state.copy(
+            phase = LifecyclePhase.GUIDING,
+            lastObservedMonotonicNs = nowNs,
+            totalStepsDetected = newStepCount,
+            currentCadenceSpm = cadenceSpm,
+            currentCuePhase = cuePhase,
+            stepInPhase = stepInPhase,
+            totalStepsInPhase = phaseLen,
+            cycleAnchorStepIndex = anchor,
+            cycleNumber = cycleNum,
+        )
+        return ReduceResult(nextState, effects)
+    }
+
+    private fun onSignalLost(
+        state: SessionState,
+        event: SessionEvent.SignalLost,
+    ): ReduceResult {
+        if (state.sessionId != event.sessionId) return ReduceResult(state)
+        if (state.generation != event.generation) return ReduceResult(state)
+        if (state.phase != LifecyclePhase.FINDING && state.phase != LifecyclePhase.GUIDING) {
+            return ReduceResult(state)
+        }
+        val nextGeneration = state.generation + 1L
+        val nowNs = maxOf(state.lastObservedMonotonicNs, event.atMonotonicNs)
+        return ReduceResult(
+            state = state.copy(
+                phase = LifecyclePhase.FINDING,
+                generation = nextGeneration,
+                lastObservedMonotonicNs = nowNs,
+                currentCadenceSpm = null,
+                currentCuePhase = null,
+                stepInPhase = null,
+                totalStepsInPhase = null,
+                cycleAnchorStepIndex = null,
+            ),
+            effects = listOf(SessionEffect.CancelOutput(event.sessionId, nextGeneration)),
+        )
+    }
+
+    private fun onPauseRequested(
+        state: SessionState,
+        event: SessionEvent.PauseRequested,
+    ): ReduceResult {
+        if (state.sessionId != event.sessionId) return ReduceResult(state)
+        if (state.phase != LifecyclePhase.FINDING &&
+            state.phase != LifecyclePhase.GUIDING &&
+            state.phase != LifecyclePhase.TIMING
+        ) {
+            return ReduceResult(state)
+        }
+        val foldedActiveNs = foldActiveDuration(state, event.atMonotonicNs)
+        val nextGeneration = state.generation + 1L
+        val nextState = state.copy(
+            phase = LifecyclePhase.PAUSED,
+            generation = nextGeneration,
+            segmentStartMonotonicNs = null,
+            accumulatedActiveNs = foldedActiveNs,
+            lastObservedMonotonicNs = maxOf(state.lastObservedMonotonicNs, event.atMonotonicNs),
+            currentCadenceSpm = null,
+            currentCuePhase = null,
+            stepInPhase = null,
+            totalStepsInPhase = null,
+            cycleAnchorStepIndex = null,
+            pauseReason = event.reason,
+        )
+        return ReduceResult(
+            state = nextState,
+            effects = listOf(
+                SessionEffect.CancelOutput(event.sessionId, nextGeneration),
+                SessionEffect.StopInput(event.sessionId),
+                SessionEffect.NavigateToPaused(event.sessionId),
+            ),
+        )
+    }
+
+    private fun onResumeRequested(
+        state: SessionState,
+        event: SessionEvent.ResumeRequested,
+    ): ReduceResult {
+        if (state.phase != LifecyclePhase.PAUSED || state.sessionId != event.sessionId) {
+            return ReduceResult(state)
+        }
+        val nextPhase = when (state.draft.mode) {
+            SessionMode.RUN_WALK, SessionMode.DEMO -> LifecyclePhase.FINDING
+            SessionMode.GYM, SessionMode.RECOVERY -> LifecyclePhase.TIMING
+        }
+        val nowNs = maxOf(state.lastObservedMonotonicNs, event.atMonotonicNs)
+        val nextState = state.copy(
+            phase = nextPhase,
+            segmentStartMonotonicNs = nowNs,
+            lastObservedMonotonicNs = nowNs,
+            pauseReason = null,
+        )
+        val effects = buildList {
+            if (nextPhase == LifecyclePhase.FINDING) {
+                add(SessionEffect.StartInput(event.sessionId, nextState.generation, state.draft.sourceType))
+            }
+            add(SessionEffect.NavigateToActive(event.sessionId))
+        }
+        return ReduceResult(nextState, effects)
+    }
+
+    private fun onFinishRequested(
+        state: SessionState,
+        event: SessionEvent.FinishRequested,
+    ): ReduceResult {
+        if (state.sessionId != event.sessionId || !state.isFinishEnabled) {
+            return ReduceResult(state)
+        }
+        val foldedActiveNs = foldActiveDuration(state, event.atMonotonicNs)
+        val nextGeneration = state.generation + 1L
+        val summary = SessionSummary(
+            sessionId = event.sessionId,
+            mode = state.draft.mode,
+            sourceType = state.draft.sourceType,
+            ratio = state.draft.ratio,
+            cueChannel = state.draft.cueChannel,
+            ghostCueEnabled = state.draft.ghostCueEnabled,
+            startedAtEpochMs = state.startedAtEpochMs ?: 0L,
+            activeDurationMs = foldedActiveNs / 1_000_000L,
+            totalStepsDetected = state.totalStepsDetected,
+            configVersion = state.configVersion,
+            counts = null,
+        )
+        val nextState = state.copy(
+            phase = LifecyclePhase.ENDING,
+            generation = nextGeneration,
+            segmentStartMonotonicNs = null,
+            accumulatedActiveNs = foldedActiveNs,
+            lastObservedMonotonicNs = maxOf(state.lastObservedMonotonicNs, event.atMonotonicNs),
+            currentCadenceSpm = null,
+            currentCuePhase = null,
+            stepInPhase = null,
+            totalStepsInPhase = null,
+            cycleAnchorStepIndex = null,
+            pauseReason = null,
+            pendingSummary = summary,
+        )
+        // Always cancel output and stop input BEFORE transitioning to Saving or navigating.
+        return ReduceResult(
+            state = nextState,
+            effects = listOf(
+                SessionEffect.CancelOutput(event.sessionId, nextGeneration),
+                SessionEffect.StopInput(event.sessionId),
+                SessionEffect.CompleteFinishCleanup(event.sessionId),
+            ),
+        )
+    }
+
+    private fun onFinishCleanupCompleted(
+        state: SessionState,
+        event: SessionEvent.FinishCleanupCompleted,
+    ): ReduceResult {
+        if (state.phase != LifecyclePhase.ENDING || state.sessionId != event.sessionId) {
+            return ReduceResult(state)
+        }
+        val isDemo = state.draft.mode == SessionMode.DEMO ||
+            state.draft.sourceType == StepSourceType.DEMO
+        if (isDemo) {
+            return ReduceResult(
+                state = SessionState(
+                    phase = LifecyclePhase.IDLE,
+                    sessionId = null,
+                    generation = state.generation + 1L,
+                    draft = state.draft,
+                    configVersion = config.version,
+                ),
+                effects = listOf(SessionEffect.NavigateToHome),
+            )
+        }
+        val summary = state.pendingSummary ?: return ReduceResult(state)
+        return ReduceResult(
+            state = state.copy(phase = LifecyclePhase.SAVING),
+            effects = listOf(SessionEffect.PersistSummary(summary)),
+        )
+    }
+
+    private fun onSaveCommitted(
+        state: SessionState,
+        event: SessionEvent.SaveCommitted,
+    ): ReduceResult {
+        if (state.phase != LifecyclePhase.SAVING || state.sessionId != event.sessionId) {
+            return ReduceResult(state)
+        }
+        return ReduceResult(
+            state = state.copy(
+                phase = LifecyclePhase.SAVED,
+                pendingSummary = event.summary,
+                savedSessionId = event.sessionId,
+                attentionReason = null,
+            ),
+            effects = listOf(SessionEffect.NavigateToSummary(event.sessionId)),
+        )
+    }
+
+    private fun onSaveFailed(
+        state: SessionState,
+        event: SessionEvent.SaveFailed,
+    ): ReduceResult {
+        if (state.phase != LifecyclePhase.SAVING || state.sessionId != event.sessionId) {
+            return ReduceResult(state)
+        }
+        return ReduceResult(
+            state = state.copy(
+                phase = LifecyclePhase.SAVE_FAILED,
+                attentionReason = AttentionReason.SAVE_FAILED,
+            ),
+        )
+    }
+
+    private fun onRetrySaveRequested(
+        state: SessionState,
+        event: SessionEvent.RetrySaveRequested,
+    ): ReduceResult {
+        if (state.phase != LifecyclePhase.SAVE_FAILED || state.sessionId != event.sessionId) {
+            return ReduceResult(state)
+        }
+        val summary = state.pendingSummary ?: return ReduceResult(state)
+        return ReduceResult(
+            state = state.copy(
+                phase = LifecyclePhase.SAVING,
+                attentionReason = null,
+            ),
+            effects = listOf(SessionEffect.PersistSummary(summary)),
+        )
+    }
+
+    private fun onDiscardConfirmed(
+        state: SessionState,
+        event: SessionEvent.DiscardConfirmed,
+    ): ReduceResult {
+        if (state.sessionId != event.sessionId) return ReduceResult(state)
+        if (state.phase != LifecyclePhase.PAUSED && state.phase != LifecyclePhase.SAVE_FAILED) {
+            return ReduceResult(state)
+        }
+        val nextGeneration = state.generation + 1L
+        return ReduceResult(
+            state = SessionState(
+                phase = LifecyclePhase.IDLE,
+                sessionId = null,
+                generation = nextGeneration,
+                draft = state.draft,
+                configVersion = config.version,
+            ),
+            effects = listOf(
+                SessionEffect.CancelOutput(event.sessionId, nextGeneration),
+                SessionEffect.StopInput(event.sessionId),
+                SessionEffect.NavigateToHome,
+            ),
+        )
+    }
+
+    private fun onSummaryOpened(
+        state: SessionState,
+        event: SessionEvent.SummaryOpened,
+    ): ReduceResult {
+        if (state.phase != LifecyclePhase.SAVED || state.sessionId != event.sessionId) {
+            return ReduceResult(state)
+        }
+        return ReduceResult(
+            state = SessionState(
+                phase = LifecyclePhase.IDLE,
+                sessionId = null,
+                generation = state.generation + 1L,
+                draft = state.draft,
+                configVersion = config.version,
+            ),
+        )
+    }
+
+    private fun onDismissAttention(state: SessionState): ReduceResult {
+        if (state.phase == LifecyclePhase.SAVE_FAILED) {
+            // Pending save panel stays visible until resolved per app-flow.md.
+            return ReduceResult(state)
+        }
+        return ReduceResult(state.copy(attentionReason = null))
+    }
+
+    private fun foldActiveDuration(state: SessionState, atMonotonicNs: Long): Long {
+        val segStart = state.segmentStartMonotonicNs ?: return state.accumulatedActiveNs
+        val delta = (atMonotonicNs - segStart).coerceAtLeast(0L)
+        return state.accumulatedActiveNs + delta
+    }
+}

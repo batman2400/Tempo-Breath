@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TempoBreath</string>
+    <string name="welcome_headline">Follow prompts at your own pace. Your phone senses steps. It can’t tell how you breathe.</string>
+    <string name="welcome_body">Sessions stay locally on this device. No account or permissions are needed to get started, and you can pause or stop at any time.</string>
+    <string name="synthetic_banner">SYNTHETIC TEST INPUT · IN-MEMORY ONLY</string>
+    <string name="synthetic_summary_banner">SYNTHETIC TEST RESULT · NOT REAL HISTORY</string>
+</resources>
