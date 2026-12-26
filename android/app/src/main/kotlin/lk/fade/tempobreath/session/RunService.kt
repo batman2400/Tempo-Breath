@@ -136,7 +136,9 @@ class RunService : Service() {
                 }
 
                 registerNoisyReceiverIfNeeded()
-                acquireBoundedWakeLockIfNeeded(container.accelerometerSource.isWakeUpSensor == false)
+                // Hold bounded partial wake lock during active live Run/Walk so screen-off
+                // pocket sensor callbacks and CuePlayer deadlines never stall in CPU sleep.
+                acquireBoundedWakeLock()
                 observeSessionState(targetId)
             }
 
@@ -144,6 +146,14 @@ class RunService : Service() {
                 if (extraId != null) {
                     serviceScope.launch {
                         container.sessionController.pauseForSession(extraId, PauseReason.USER_PAUSED)
+                    }
+                }
+            }
+
+            ACTION_FULL_CUES -> {
+                if (extraId != null) {
+                    serviceScope.launch {
+                        container.sessionController.requestFullCuesForSession(extraId)
                     }
                 }
             }
@@ -207,6 +217,17 @@ class RunService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val fullCuesIntent = Intent(this, RunService::class.java).apply {
+            action = ACTION_FULL_CUES
+            putExtra(EXTRA_SESSION_ID, sessionId.value)
+        }
+        val fullCuesPendingIntent = PendingIntent.getService(
+            this,
+            REQ_FULL_CUES,
+            fullCuesIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
         val finishIntent = Intent(this, RunService::class.java).apply {
             action = ACTION_FINISH
             putExtra(EXTRA_SESSION_ID, sessionId.value)
@@ -219,8 +240,14 @@ class RunService : Service() {
         )
 
         val statusText = when {
-            state.phase == LifecyclePhase.GUIDING && state.currentCadenceSpm != null ->
-                "${state.currentCadenceSpm} steps/min · ${state.activeRatio.label}"
+            state.phase == LifecyclePhase.GUIDING && state.currentCadenceSpm != null -> {
+                val cueMode = if (state.ghostFadingEnabled) {
+                    if (state.isQuietCycle) "Quiet · ${state.ghostDensity.label}" else state.ghostDensity.label
+                } else {
+                    "Full cues"
+                }
+                "${state.currentCadenceSpm} steps/min · ${state.activeRatio.label} · $cueMode"
+            }
 
             state.phase == LifecyclePhase.FINDING && state.lastSignalLossReason != null ->
                 "Steps unclear · Cues are off"
@@ -228,8 +255,7 @@ class RunService : Service() {
             else -> "Finding your rhythm · ${state.activeRatio.label}"
         }
 
-        // Full cues action stays omitted/disabled until Phase 4 Ghost Cue fading is implemented.
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle("TempoBreath · Run/Walk")
             .setContentText(statusText)
@@ -239,6 +265,12 @@ class RunService : Service() {
             .setCategory(NotificationCompat.CATEGORY_WORKOUT)
             .setContentIntent(contentPendingIntent)
             .addAction(0, "Pause", pausePendingIntent)
+
+        if (state.ghostFadingEnabled) {
+            builder.addAction(0, "Full cues", fullCuesPendingIntent)
+        }
+
+        return builder
             .addAction(0, "Finish", finishPendingIntent)
             .build()
     }
@@ -278,8 +310,7 @@ class RunService : Service() {
         noisyReceiverRegistered = false
     }
 
-    private fun acquireBoundedWakeLockIfNeeded(isNonWakeUpAccelerometer: Boolean) {
-        if (!isNonWakeUpAccelerometer) return
+    private fun acquireBoundedWakeLock() {
         releaseWakeLock()
         val pm = getSystemService(PowerManager::class.java) ?: return
         val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
@@ -330,6 +361,7 @@ class RunService : Service() {
         const val NOTIFICATION_ID = 1004
         const val ACTION_START = "lk.fade.tempobreath.action.START_LIVE"
         const val ACTION_PAUSE = "lk.fade.tempobreath.action.PAUSE"
+        const val ACTION_FULL_CUES = "lk.fade.tempobreath.action.FULL_CUES"
         const val ACTION_FINISH = "lk.fade.tempobreath.action.FINISH"
         const val ACTION_STOP_FOREGROUND = "lk.fade.tempobreath.action.STOP_FOREGROUND"
         const val EXTRA_SESSION_ID = "extra_session_id"
@@ -337,6 +369,7 @@ class RunService : Service() {
         private const val REQ_OPEN = 10
         private const val REQ_PAUSE = 11
         private const val REQ_FINISH = 12
+        private const val REQ_FULL_CUES = 13
         private const val WAKE_LOCK_TAG = "TempoBreath:LiveRunTracking"
         private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1_000L
         private const val WAKE_LOCK_RENEW_MS = 8 * 60 * 1_000L

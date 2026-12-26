@@ -66,9 +66,11 @@ class StepDetector(
     private var prev1TsNs: Long = 0L
     private var prev2TsNs: Long = 0L
 
-    // Interval chain & lock state
+    // Interval chain, bout confirmation & lock state
     private var lastPeakTsNs: Long? = null
     private val recentIntervalsNs = ArrayDeque<Long>()
+    private val pendingBoutPeakTsNs = ArrayDeque<Long>()
+    private var boutConfirmed: Boolean = false
     private var isLocked: Boolean = false
     private var estimatedPeriodNs: Long? = null
     private var lastDispersion: Double? = null
@@ -301,14 +303,19 @@ class StepDetector(
         val prevPeak = lastPeakTsNs
         if (prevPeak == null) {
             lastPeakTsNs = peakTsNs
-            outEvents += StepInputEvent.StepDetected(
-                Step(
-                    index = nextStepIndex++,
-                    tNs = peakTsNs,
-                    periodNs = 0L,
-                    locked = false,
-                ),
-            )
+            pendingBoutPeakTsNs.clear()
+            pendingBoutPeakTsNs.addLast(peakTsNs)
+            boutConfirmed = config.boutConfirmIntervals <= 0
+            if (boutConfirmed) {
+                outEvents += StepInputEvent.StepDetected(
+                    Step(
+                        index = nextStepIndex++,
+                        tNs = peakTsNs,
+                        periodNs = 0L,
+                        locked = false,
+                    ),
+                )
+            }
             return
         }
 
@@ -323,6 +330,9 @@ class StepDetector(
         if (intervalNs !in config.minStepIntervalNs..config.maxStepIntervalNs) {
             val wasLocked = isLocked
             recentIntervalsNs.clear()
+            pendingBoutPeakTsNs.clear()
+            pendingBoutPeakTsNs.addLast(peakTsNs)
+            boutConfirmed = config.boutConfirmIntervals <= 0
             isLocked = false
             estimatedPeriodNs = null
             lastDispersion = null
@@ -331,14 +341,16 @@ class StepDetector(
                 lastLossReason = SignalLossReason.INVALID_INTERVAL
                 outEvents += StepInputEvent.SignalLost(tNs = peakTsNs, reason = SignalLossReason.INVALID_INTERVAL)
             }
-            outEvents += StepInputEvent.StepDetected(
-                Step(
-                    index = nextStepIndex++,
-                    tNs = peakTsNs,
-                    periodNs = 0L,
-                    locked = false,
-                ),
-            )
+            if (boutConfirmed) {
+                outEvents += StepInputEvent.StepDetected(
+                    Step(
+                        index = nextStepIndex++,
+                        tNs = peakTsNs,
+                        periodNs = 0L,
+                        locked = false,
+                    ),
+                )
+            }
             return
         }
 
@@ -349,6 +361,30 @@ class StepDetector(
         }
 
         val medNs = medianLong(recentIntervalsNs)
+
+        // Require rhythmic bout confirmation (default 3 plausible intervals = 4 peaks) before counting
+        // steps so isolated wrist-turns, screen checks, and setting the phone down count 0 steps.
+        if (!boutConfirmed) {
+            pendingBoutPeakTsNs.addLast(peakTsNs)
+            if (recentIntervalsNs.size < config.boutConfirmIntervals) {
+                return
+            }
+            boutConfirmed = true
+            // Back-credit the opening steps of this confirmed walking bout
+            while (pendingBoutPeakTsNs.size > 1) {
+                val earlierTs = pendingBoutPeakTsNs.removeFirst()
+                outEvents += StepInputEvent.StepDetected(
+                    Step(
+                        index = nextStepIndex++,
+                        tNs = earlierTs,
+                        periodNs = medNs,
+                        locked = false,
+                    ),
+                )
+            }
+            pendingBoutPeakTsNs.clear()
+        }
+
         if (recentIntervalsNs.size < config.lockIntervalsRequired) {
             lastDispersion = null
             outEvents += StepInputEvent.StepDetected(
@@ -422,6 +458,8 @@ class StepDetector(
         prev2TsNs = 0L
         lastPeakTsNs = null
         recentIntervalsNs.clear()
+        pendingBoutPeakTsNs.clear()
+        boutConfirmed = false
         isLocked = false
         estimatedPeriodNs = null
         lastDispersion = null

@@ -89,13 +89,31 @@ class StepDetectorTest {
     }
 
     @Test
-    fun isolatedSpikeNeverLocks() {
+    fun isolatedSpikeNeverLocksAndCountsZeroFalseSteps() {
         val detector = StepDetector()
         val samples = SyntheticMotionFixtures.isolatedSpike(durationSec = 8.0, spikeAtSec = 3.0)
         val events = samples.flatMap { detector.process(it) }
 
         assertFalse("Isolated spike must never lock", detector.locked)
-        assertTrue(events.filterIsInstance<StepInputEvent.StepDetected>().none { it.step.locked })
+        assertEquals(
+            "Single wrist-turn / phone-setdown impulse must count 0 confirmed steps",
+            0L,
+            detector.diagnostics().detectedSteps,
+        )
+        assertTrue(events.filterIsInstance<StepInputEvent.StepDetected>().isEmpty())
+    }
+
+    @Test
+    fun twoPhoneHandlingBumpsWhileStandingStillCountZeroSteps() {
+        val detector = StepDetector()
+        // Pick up / look at screen at 1.5s, put phone down at 4.0s (2.5s apart -> not walking!)
+        val part1 = SyntheticMotionFixtures.isolatedSpike(durationSec = 3.0, spikeAtSec = 1.5, startNs = 0L)
+        val part2 = SyntheticMotionFixtures.isolatedSpike(durationSec = 3.0, spikeAtSec = 1.0, startNs = 3_000_000_000L)
+        val events = (part1 + part2).flatMap { detector.process(it) }
+
+        assertFalse(detector.locked)
+        assertEquals(0L, detector.diagnostics().detectedSteps)
+        assertTrue(events.filterIsInstance<StepInputEvent.StepDetected>().isEmpty())
     }
 
     @Test

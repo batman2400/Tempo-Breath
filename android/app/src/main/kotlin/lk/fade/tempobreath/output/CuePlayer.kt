@@ -203,11 +203,13 @@ class CuePlayer(
             while (true) {
                 val nextDeadlineNs = synchronized(queueLock) { deadlineQueue.nextDeadlineNs() } ?: break
                 val waitNs = nextDeadlineNs - monotonicClock.nowNs()
-                if (waitNs > 1_000_000L) {
-                    delay(waitNs / 1_000_000L)
+                if (waitNs > 2_000_000L) {
+                    val waitMs = (waitNs + 999_999L) / 1_000_000L
+                    delay(waitMs)
                 }
+                // Include 2 ms early-wakeup tolerance so ceiling delay never spin-loops
                 val poll = synchronized(queueLock) {
-                    deadlineQueue.pollDue(monotonicClock.nowNs())
+                    deadlineQueue.pollDue(monotonicClock.nowNs() + 2_000_000L)
                 }
                 for (due in poll.readyToPlay) {
                     playNow(due.cue.phase, due.channel)

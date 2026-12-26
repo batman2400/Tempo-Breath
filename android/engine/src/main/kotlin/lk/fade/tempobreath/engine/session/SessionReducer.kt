@@ -1,7 +1,12 @@
 package lk.fade.tempobreath.engine.session
 
+import lk.fade.tempobreath.engine.cues.GhostDensity
+import lk.fade.tempobreath.engine.cues.GhostGate
+import lk.fade.tempobreath.engine.cues.GhostGateState
 import lk.fade.tempobreath.engine.cues.PhaseTracker
 import lk.fade.tempobreath.engine.cues.PhaseTrackerState
+import lk.fade.tempobreath.engine.metrics.CadenceWindowState
+import lk.fade.tempobreath.engine.metrics.CadenceWindows
 import lk.fade.tempobreath.engine.model.AttentionReason
 import lk.fade.tempobreath.engine.model.BreathingRatio
 import lk.fade.tempobreath.engine.model.Cue
@@ -46,6 +51,8 @@ data class SessionState(
     val totalStepsDetected: Int = 0,
     val currentCadenceSpm: Int? = null,
     val phaseTracker: PhaseTrackerState = PhaseTrackerState(),
+    val ghostGate: GhostGateState = GhostGateState(),
+    val cadenceWindows: CadenceWindowState = CadenceWindowState(),
     val lastSignalLossReason: SignalLossReason? = null,
     val pauseReason: PauseReason? = null,
     val attentionReason: AttentionReason? = null,
@@ -70,6 +77,15 @@ data class SessionState(
 
     val cycleNumber: Long
         get() = phaseTracker.cycleNumber
+
+    val isQuietCycle: Boolean
+        get() = ghostGate.isQuietCycle
+
+    val ghostDensity: GhostDensity
+        get() = ghostGate.density
+
+    val ghostFadingEnabled: Boolean
+        get() = ghostGate.fadingEnabled
     /** Active workout duration in nanoseconds, strictly excluding paused intervals and wall-clock jumps. */
     val activeDurationNs: Long
         get() {
@@ -142,6 +158,14 @@ sealed interface SessionEvent {
     data class RatioChangeRequested(
         val sessionId: SessionId,
         val newRatio: BreathingRatio,
+    ) : SessionEvent
+
+    data class FullCuesRequested(
+        val sessionId: SessionId,
+    ) : SessionEvent
+
+    data class EnableGhostCueRequested(
+        val sessionId: SessionId,
     ) : SessionEvent
 
     data class PauseRequested(
@@ -232,6 +256,8 @@ class SessionReducer(
         is SessionEvent.StepReceived -> onStepReceived(state, event)
         is SessionEvent.SignalLost -> onSignalLost(state, event)
         is SessionEvent.RatioChangeRequested -> onRatioChangeRequested(state, event)
+        is SessionEvent.FullCuesRequested -> onFullCuesRequested(state, event)
+        is SessionEvent.EnableGhostCueRequested -> onEnableGhostCueRequested(state, event)
         is SessionEvent.PauseRequested -> onPauseRequested(state, event)
         is SessionEvent.ResumeRequested -> onResumeRequested(state, event)
         is SessionEvent.FinishRequested -> onFinishRequested(state, event)
@@ -252,12 +278,16 @@ class SessionReducer(
             return ReduceResult(state)
         }
         val nextGeneration = state.generation + 1L
+        val scoringEnabled = event.draft.mode == SessionMode.RUN_WALK &&
+            event.draft.sourceType == StepSourceType.LIVE_ACCELEROMETER
         val nextState = SessionState(
             phase = LifecyclePhase.PREPARING,
             sessionId = event.sessionId,
             generation = nextGeneration,
             draft = event.draft,
             phaseTracker = PhaseTrackerState(activeRatio = event.draft.ratio),
+            ghostGate = GhostGate.initial(fadingEnabled = event.draft.ghostCueEnabled),
+            cadenceWindows = CadenceWindowState(enabled = scoringEnabled),
             startedAtEpochMs = event.atWallEpochMs,
             segmentStartMonotonicNs = null,
             accumulatedActiveNs = 0L,
@@ -286,6 +316,7 @@ class SessionReducer(
             startedAtEpochMs = event.atWallEpochMs,
             segmentStartMonotonicNs = event.atMonotonicNs,
             lastObservedMonotonicNs = maxOf(state.lastObservedMonotonicNs, event.atMonotonicNs),
+            cadenceWindows = CadenceWindows.startSegment(state.cadenceWindows, event.atMonotonicNs),
             attentionReason = null,
         )
         val effects = buildList {
@@ -351,7 +382,13 @@ class SessionReducer(
             return ReduceResult(state)
         }
         val clampedNow = maxOf(state.lastObservedMonotonicNs, event.atMonotonicNs)
-        return ReduceResult(state.copy(lastObservedMonotonicNs = clampedNow))
+        val updatedWindows = CadenceWindows.advanceTo(state.cadenceWindows, clampedNow, config)
+        return ReduceResult(
+            state.copy(
+                lastObservedMonotonicNs = clampedNow,
+                cadenceWindows = updatedWindows,
+            ),
+        )
     }
 
     private fun onStepReceived(
@@ -366,6 +403,7 @@ class SessionReducer(
 
         val nowNs = maxOf(state.lastObservedMonotonicNs, event.step.tNs)
         val newStepCount = state.totalStepsDetected + 1
+        val updatedWindows = CadenceWindows.onStep(state.cadenceWindows, event.step, config)
 
         if (!event.step.locked) {
             if (state.phase == LifecyclePhase.GUIDING) {
@@ -378,6 +416,8 @@ class SessionReducer(
                         totalStepsDetected = newStepCount,
                         currentCadenceSpm = null,
                         phaseTracker = PhaseTracker.reset(state.phaseTracker),
+                        ghostGate = GhostGate.resetOnBreak(state.ghostGate),
+                        cadenceWindows = updatedWindows,
                         lastSignalLossReason = SignalLossReason.HIGH_DISPERSION,
                     ),
                     effects = listOf(SessionEffect.CancelOutput(event.sessionId, nextGeneration)),
@@ -387,6 +427,7 @@ class SessionReducer(
                 state = state.copy(
                     lastObservedMonotonicNs = nowNs,
                     totalStepsDetected = newStepCount,
+                    cadenceWindows = updatedWindows,
                 ),
             )
         }
@@ -398,15 +439,32 @@ class SessionReducer(
             step = event.step,
         )
 
+        val ratioSwitchedOnInhale = phaseResult.state.activeRatio != state.phaseTracker.activeRatio
+        val scheduledCue = phaseResult.scheduledCue
+        val nextGhostGate = when {
+            scheduledCue != null && scheduledCue.phase == Phase.INHALE -> {
+                val baseGate = if (ratioSwitchedOnInhale) {
+                    GhostGate.resetOnBreak(state.ghostGate)
+                } else {
+                    state.ghostGate
+                }
+                GhostGate.onNewCycleOpening(baseGate, event.step.periodNs, config)
+            }
+
+            else -> state.ghostGate
+        }
+
         val cadenceSpm = if (event.step.periodNs > 0L) {
             (60_000_000_000.0 / event.step.periodNs.toDouble()).roundToInt()
         } else {
             state.currentCadenceSpm
         }
 
-        val effects = phaseResult.scheduledCue?.let { cue ->
-            listOf(SessionEffect.EnqueueCue(cue = cue, channel = state.draft.cueChannel))
-        } ?: emptyList()
+        val effects = if (scheduledCue != null && nextGhostGate.playCurrentCycle) {
+            listOf(SessionEffect.EnqueueCue(cue = scheduledCue, channel = state.draft.cueChannel))
+        } else {
+            emptyList()
+        }
 
         val nextState = state.copy(
             phase = LifecyclePhase.GUIDING,
@@ -414,6 +472,8 @@ class SessionReducer(
             totalStepsDetected = newStepCount,
             currentCadenceSpm = cadenceSpm,
             phaseTracker = phaseResult.state,
+            ghostGate = nextGhostGate,
+            cadenceWindows = updatedWindows,
             lastSignalLossReason = null,
         )
         return ReduceResult(nextState, effects)
@@ -439,6 +499,44 @@ class SessionReducer(
         )
     }
 
+    private fun onFullCuesRequested(
+        state: SessionState,
+        event: SessionEvent.FullCuesRequested,
+    ): ReduceResult {
+        if (state.sessionId != event.sessionId) return ReduceResult(state)
+        if (state.phase != LifecyclePhase.FINDING &&
+            state.phase != LifecyclePhase.GUIDING &&
+            state.phase != LifecyclePhase.PAUSED
+        ) {
+            return ReduceResult(state)
+        }
+        return ReduceResult(
+            state = state.copy(
+                ghostGate = GhostGate.requestFullCues(state.ghostGate),
+                draft = state.draft.copy(ghostCueEnabled = false),
+            ),
+        )
+    }
+
+    private fun onEnableGhostCueRequested(
+        state: SessionState,
+        event: SessionEvent.EnableGhostCueRequested,
+    ): ReduceResult {
+        if (state.sessionId != event.sessionId) return ReduceResult(state)
+        if (state.phase != LifecyclePhase.FINDING &&
+            state.phase != LifecyclePhase.GUIDING &&
+            state.phase != LifecyclePhase.PAUSED
+        ) {
+            return ReduceResult(state)
+        }
+        return ReduceResult(
+            state = state.copy(
+                ghostGate = GhostGate.enableGhostCue(state.ghostGate),
+                draft = state.draft.copy(ghostCueEnabled = true),
+            ),
+        )
+    }
+
     private fun onSignalLost(
         state: SessionState,
         event: SessionEvent.SignalLost,
@@ -457,6 +555,8 @@ class SessionReducer(
                 lastObservedMonotonicNs = nowNs,
                 currentCadenceSpm = null,
                 phaseTracker = PhaseTracker.reset(state.phaseTracker),
+                ghostGate = GhostGate.resetOnBreak(state.ghostGate),
+                cadenceWindows = CadenceWindows.onSignalLost(state.cadenceWindows, nowNs, config),
                 lastSignalLossReason = event.reason,
             ),
             effects = listOf(SessionEffect.CancelOutput(event.sessionId, nextGeneration)),
@@ -476,6 +576,7 @@ class SessionReducer(
         }
         val foldedActiveNs = foldActiveDuration(state, event.atMonotonicNs)
         val nextGeneration = state.generation + 1L
+        val closedWindows = CadenceWindows.endSegment(state.cadenceWindows, event.atMonotonicNs, config)
         val nextState = state.copy(
             phase = LifecyclePhase.PAUSED,
             generation = nextGeneration,
@@ -484,6 +585,8 @@ class SessionReducer(
             lastObservedMonotonicNs = maxOf(state.lastObservedMonotonicNs, event.atMonotonicNs),
             currentCadenceSpm = null,
             phaseTracker = PhaseTracker.reset(state.phaseTracker),
+            ghostGate = GhostGate.resetOnBreak(state.ghostGate),
+            cadenceWindows = closedWindows,
             pauseReason = event.reason,
         )
         return ReduceResult(
@@ -512,6 +615,7 @@ class SessionReducer(
             phase = nextPhase,
             segmentStartMonotonicNs = nowNs,
             lastObservedMonotonicNs = nowNs,
+            cadenceWindows = CadenceWindows.startSegment(state.cadenceWindows, nowNs),
             pauseReason = null,
         )
         val effects = buildList {
@@ -532,6 +636,7 @@ class SessionReducer(
         }
         val foldedActiveNs = foldActiveDuration(state, event.atMonotonicNs)
         val nextGeneration = state.generation + 1L
+        val finalWindows = CadenceWindows.endSegment(state.cadenceWindows, event.atMonotonicNs, config)
         val summary = SessionSummary(
             sessionId = event.sessionId,
             mode = state.draft.mode,
@@ -543,7 +648,8 @@ class SessionReducer(
             activeDurationMs = foldedActiveNs / 1_000_000L,
             totalStepsDetected = state.totalStepsDetected,
             configVersion = state.configVersion,
-            counts = null,
+            counts = if (finalWindows.enabled) finalWindows.counts() else null,
+            windows = if (finalWindows.enabled) finalWindows.completedWindows else emptyList(),
         )
         val nextState = state.copy(
             phase = LifecyclePhase.ENDING,
@@ -553,6 +659,8 @@ class SessionReducer(
             lastObservedMonotonicNs = maxOf(state.lastObservedMonotonicNs, event.atMonotonicNs),
             currentCadenceSpm = null,
             phaseTracker = PhaseTracker.reset(state.phaseTracker),
+            ghostGate = GhostGate.resetOnBreak(state.ghostGate),
+            cadenceWindows = finalWindows,
             pauseReason = null,
             pendingSummary = summary,
         )

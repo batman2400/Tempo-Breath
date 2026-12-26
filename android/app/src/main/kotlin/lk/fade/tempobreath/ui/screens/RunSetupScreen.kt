@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,6 +50,7 @@ fun RunSetupScreen(
     attentionReason: AttentionReason?,
     onSelectRatio: (BreathingRatio) -> Unit,
     onSelectChannel: (CueChannel) -> Unit,
+    onToggleGhostCue: (Boolean) -> Unit,
     onTogglePreview: () -> Unit,
     onStart: () -> Unit,
     onContinueWithoutNotifications: () -> Unit,
@@ -246,25 +248,39 @@ fun RunSetupScreen(
                     }
                 }
 
-                // Ghost Cue baseline note for Phase 3
+                // Ghost Cue toggle (default On per ui-ux.md)
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(
-                            text = "Ghost Cue · Off (Phase 3 baseline)",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Full cues play every cycle in this build. Automatic fading is added in Phase 4.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "Ghost Cue",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Ghost Cue leaves whole cycles quiet as steps settle.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = draft.ghostCueEnabled,
+                            onCheckedChange = onToggleGhostCue,
                         )
                     }
                 }

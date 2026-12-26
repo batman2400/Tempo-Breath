@@ -265,6 +265,7 @@ fun TempoBreathNavHost(
                 attentionReason = uiState.activeAttention,
                 onSelectRatio = viewModel::updateRatio,
                 onSelectChannel = viewModel::updateCueChannel,
+                onToggleGhostCue = viewModel::updateGhostCue,
                 onTogglePreview = viewModel::togglePreview,
                 onStart = startWithPermissionChecks,
                 onContinueWithoutNotifications = {
@@ -308,6 +309,8 @@ fun TempoBreathNavHost(
                 RunWorkoutScreen(
                     state = uiState.session,
                     onSelectRatio = viewModel::requestMidSessionRatioChange,
+                    onRequestFullCues = viewModel::requestFullCues,
+                    onEnableGhostCue = viewModel::enableGhostCue,
                     onPause = { viewModel.pause(PauseReason.USER_PAUSED) },
                     onFinish = viewModel::finish,
                     onRetrySave = viewModel::retrySave,

@@ -105,6 +105,21 @@ class SessionController(
         dispatch(SessionEvent.RatioChangeRequested(currentId, newRatio))
     }
 
+    suspend fun requestFullCues() {
+        val currentId = _state.value.sessionId ?: return
+        dispatch(SessionEvent.FullCuesRequested(currentId))
+    }
+
+    /** Full cues scoped by sessionId (used by notification PendingIntent to reject stale actions). */
+    suspend fun requestFullCuesForSession(sessionId: SessionId) {
+        dispatch(SessionEvent.FullCuesRequested(sessionId))
+    }
+
+    suspend fun enableGhostCue() {
+        val currentId = _state.value.sessionId ?: return
+        dispatch(SessionEvent.EnableGhostCueRequested(currentId))
+    }
+
     suspend fun resume() {
         val currentId = _state.value.sessionId ?: return
         dispatch(SessionEvent.ResumeRequested(currentId, monotonicClock.nowNs()))

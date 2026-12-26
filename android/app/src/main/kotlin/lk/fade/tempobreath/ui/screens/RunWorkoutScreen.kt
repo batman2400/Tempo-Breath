@@ -49,6 +49,8 @@ import lk.fade.tempobreath.ui.theme.TempoBreathTheme
 fun RunWorkoutScreen(
     state: SessionState,
     onSelectRatio: (BreathingRatio) -> Unit,
+    onRequestFullCues: () -> Unit,
+    onEnableGhostCue: () -> Unit,
     onPause: () -> Unit,
     onFinish: () -> Unit,
     onRetrySave: () -> Unit,
@@ -132,30 +134,39 @@ fun RunWorkoutScreen(
                             },
                         )
                         Text(
-                            text = state.draft.cueChannel.displayName,
+                            text = if (state.ghostFadingEnabled) {
+                                "Ghost Cue · ${state.ghostDensity.label}"
+                            } else {
+                                "Ghost Cue · Off"
+                            },
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 
-                    // Mid-session controls: Full cues disabled until Phase 4; Pattern switches on next inhale (T03)
+                    // Mid-session controls: Full cues / Enable Ghost Cue + Pattern (T03, T08)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        val controlsEnabled =
+                            state.phase == LifecyclePhase.FINDING || state.phase == LifecyclePhase.GUIDING
                         OutlinedButton(
-                            onClick = {},
-                            enabled = false,
+                            onClick = if (state.ghostFadingEnabled) onRequestFullCues else onEnableGhostCue,
+                            enabled = controlsEnabled,
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp),
                             shape = RoundedCornerShape(14.dp),
                         ) {
-                            Text("Full cues", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = if (state.ghostFadingEnabled) "Full cues" else "Enable Ghost Cue",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
                         }
                         OutlinedButton(
                             onClick = { showPatternDialog = true },
-                            enabled = state.phase == LifecyclePhase.FINDING || state.phase == LifecyclePhase.GUIDING,
+                            enabled = controlsEnabled,
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp),
@@ -267,6 +278,13 @@ private fun PhaseIndicatorCard(
         ) {
             when (state.phase) {
                 LifecyclePhase.GUIDING -> {
+                    if (state.isQuietCycle) {
+                        Text(
+                            text = "Quiet cycle · ${state.ghostDensity.label}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
                     val isInhale = state.currentCuePhase == Phase.INHALE
                     val phaseColor = if (isInhale) {
                         MaterialTheme.colorScheme.primary

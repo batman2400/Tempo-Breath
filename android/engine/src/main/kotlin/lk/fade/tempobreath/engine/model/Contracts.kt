@@ -1,5 +1,7 @@
 package lk.fade.tempobreath.engine.model
 
+import lk.fade.tempobreath.engine.metrics.WindowRecord
+
 /** Raw 3-axis accelerometer sample timestamped in monotonic nanoseconds since boot. */
 data class Sample(
     val tNs: Long,
@@ -49,13 +51,15 @@ data class Counts(
 
 /** Versioned starting engine configuration from architecture.md. */
 data class EngineConfig(
-    val version: String = "v1.1",
-    // Sensing & lock parameters (tuned in v1.1 from Galaxy F05 slow=106/fast=93 trials)
+    val version: String = "v1.2",
+    // Sensing & lock parameters (v1.2: 3-interval bout gate rejects wrist-turns/set-downs;
+    // lower floor + 1.8x watchdog tolerates soft slow/turn steps in tight spaces while silencing <1s on stop)
     val targetSamplePeriodUs: Int = 20_000,
     val passbandLowHz: Double = 0.7,
     val passbandHighHz: Double = 4.2,
-    val minPeakThresholdMps2: Double = 0.65,
-    val adaptiveNoiseMultiplier: Double = 0.40,
+    val minPeakThresholdMps2: Double = 0.38,
+    val adaptiveNoiseMultiplier: Double = 0.32,
+    val boutConfirmIntervals: Int = 3,
     val duplicateSuppressionNs: Long = 280_000_000L,
     val minStepIntervalNs: Long = 300_000_000L,
     val maxStepIntervalNs: Long = 1_200_000_000L,
@@ -63,7 +67,7 @@ data class EngineConfig(
     val maxLockDispersion: Double = 0.12,
     val maxDeliveryGapNs: Long = 250_000_000L,
     val maxArrivalLagNs: Long = 250_000_000L,
-    val watchdogPeriodMultiplier: Double = 1.6,
+    val watchdogPeriodMultiplier: Double = 1.8,
     // Scheduling & Ghost Cue parameters (used from Phases 3-4)
     val maxCueLatenessNs: Long = 80_000_000L,
     val ghostFullCycles: Int = 4,
@@ -206,6 +210,7 @@ data class SessionSummary(
     val totalStepsDetected: Int,
     val configVersion: String,
     val counts: Counts? = null,
+    val windows: List<WindowRecord> = emptyList(),
 ) {
     val isSynthetic: Boolean
         get() = sourceType != StepSourceType.LIVE_ACCELEROMETER

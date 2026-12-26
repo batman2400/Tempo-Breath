@@ -51,7 +51,7 @@ class SessionViewModel(
     private val draftState = MutableStateFlow(
         SessionDraft(
             sourceType = container.defaultSourceType,
-            ghostCueEnabled = false, // Phase 3 baseline keeps Ghost Cue fading off until Phase 4
+            ghostCueEnabled = true, // Default On per ui-ux.md
         ),
     )
     private val loadedSummaryState = MutableStateFlow<SessionSummary?>(null)
@@ -169,7 +169,7 @@ class SessionViewModel(
         stopPreview()
         draftState.value = SessionDraft(
             sourceType = container.defaultSourceType,
-            ghostCueEnabled = false,
+            ghostCueEnabled = true,
         )
         localAttentionState.value = null
     }
@@ -231,6 +231,18 @@ class SessionViewModel(
     fun requestMidSessionRatioChange(newRatio: BreathingRatio) {
         viewModelScope.launch {
             controller.requestRatioChange(newRatio)
+        }
+    }
+
+    fun requestFullCues() {
+        viewModelScope.launch {
+            controller.requestFullCues()
+        }
+    }
+
+    fun enableGhostCue() {
+        viewModelScope.launch {
+            controller.enableGhostCue()
         }
     }
 
