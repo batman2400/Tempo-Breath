@@ -1,0 +1,33 @@
+# Android Studio and local Gradle state
+.idea/
+*.iml
+.gradle/
+.kotlin/
+**/build/
+**/local.properties
+.cxx/
+.externalNativeBuild/
+captures/
+*.apk
+*.aab
+*.hprof
+
+# Signing credentials and machine-local configuration
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+key.properties
+keystore.properties
+secrets.properties
+google-services.json
+
+# Private working material and editor files
+private/
+pilot-data/
+raw-recordings/
+device-logs/
+~$*
+.DS_Store
+Thumbs.db
