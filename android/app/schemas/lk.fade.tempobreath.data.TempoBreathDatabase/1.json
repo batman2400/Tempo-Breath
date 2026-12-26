@@ -1,0 +1,174 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "30fe531d4058169508506d0a0cafd7b9",
+    "entities": [
+      {
+        "tableName": "sessions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `mode` TEXT NOT NULL, `status` TEXT NOT NULL, `startedAtEpochMs` INTEGER NOT NULL, `activeDurationMs` INTEGER NOT NULL, `totalStepsDetected` INTEGER NOT NULL, `ratioLabel` TEXT NOT NULL, `cueChannel` TEXT NOT NULL, `ghostCueEnabled` INTEGER NOT NULL, `configVersion` TEXT NOT NULL, `completeWindows` INTEGER, `measuredWindows` INTEGER, `steadyWindows` INTEGER, `completedTimerIntervals` INTEGER, PRIMARY KEY(`sessionId`))",
+        "fields": [
+          {
+            "fieldPath": "sessionId",
+            "columnName": "sessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mode",
+            "columnName": "mode",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startedAtEpochMs",
+            "columnName": "startedAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "activeDurationMs",
+            "columnName": "activeDurationMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "totalStepsDetected",
+            "columnName": "totalStepsDetected",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ratioLabel",
+            "columnName": "ratioLabel",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "cueChannel",
+            "columnName": "cueChannel",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ghostCueEnabled",
+            "columnName": "ghostCueEnabled",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "configVersion",
+            "columnName": "configVersion",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "completeWindows",
+            "columnName": "completeWindows",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "measuredWindows",
+            "columnName": "measuredWindows",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "steadyWindows",
+            "columnName": "steadyWindows",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "completedTimerIntervals",
+            "columnName": "completedTimerIntervals",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "sessionId"
+          ]
+        }
+      },
+      {
+        "tableName": "windows",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `ordinal` INTEGER NOT NULL, `targetSpm` REAL, `observedSpm` REAL, `unmeasuredReason` TEXT, `steady` INTEGER, PRIMARY KEY(`sessionId`, `ordinal`), FOREIGN KEY(`sessionId`) REFERENCES `sessions`(`sessionId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "sessionId",
+            "columnName": "sessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ordinal",
+            "columnName": "ordinal",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "targetSpm",
+            "columnName": "targetSpm",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "observedSpm",
+            "columnName": "observedSpm",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "unmeasuredReason",
+            "columnName": "unmeasuredReason",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "steady",
+            "columnName": "steady",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "sessionId",
+            "ordinal"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_windows_sessionId",
+            "unique": false,
+            "columnNames": [
+              "sessionId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_windows_sessionId` ON `${TABLE_NAME}` (`sessionId`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "sessions",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "sessionId"
+            ],
+            "referencedColumns": [
+              "sessionId"
+            ]
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '30fe531d4058169508506d0a0cafd7b9')"
+    ]
+  }
+}

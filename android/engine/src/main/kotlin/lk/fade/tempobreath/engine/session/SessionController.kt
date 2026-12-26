@@ -120,6 +120,11 @@ class SessionController(
         dispatch(SessionEvent.EnableGhostCueRequested(currentId))
     }
 
+    suspend fun switchGymToTempoOnly() {
+        val currentId = _state.value.sessionId ?: return
+        dispatch(SessionEvent.SwitchToTempoOnlyRequested(currentId))
+    }
+
     suspend fun resume() {
         val currentId = _state.value.sessionId ?: return
         dispatch(SessionEvent.ResumeRequested(currentId, monotonicClock.nowNs()))
@@ -182,6 +187,32 @@ class SessionController(
                         )
                     }
                     reduceAndAppend(followUp, effects)
+                }
+
+                is SessionEffect.CreateActiveRecord -> {
+                    withContext(ioDispatcher) {
+                        runCatching { sessionStore.createActive(effect.record) }
+                    }
+                }
+
+                is SessionEffect.CheckpointProgress -> {
+                    withContext(ioDispatcher) {
+                        runCatching {
+                            sessionStore.checkpoint(
+                                sessionId = effect.sessionId,
+                                activeDurationMs = effect.activeDurationMs,
+                                totalStepsDetected = effect.totalStepsDetected,
+                                completedWindows = effect.completedWindows,
+                                completedTimerIntervals = effect.completedTimerIntervals,
+                            )
+                        }
+                    }
+                }
+
+                is SessionEffect.DeleteActiveRecord -> {
+                    withContext(ioDispatcher) {
+                        runCatching { sessionStore.deleteActive(effect.sessionId) }
+                    }
                 }
 
                 is SessionEffect.StartInput -> {

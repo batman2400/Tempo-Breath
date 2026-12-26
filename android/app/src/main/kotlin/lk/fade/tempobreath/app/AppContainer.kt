@@ -5,13 +5,22 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import lk.fade.tempobreath.data.DataStorePreferencesRepository
+import lk.fade.tempobreath.data.InMemoryPreferencesStore
+import lk.fade.tempobreath.data.PreferencesStore
+import lk.fade.tempobreath.data.SessionRepository
+import lk.fade.tempobreath.data.TempoBreathDatabase
+import lk.fade.tempobreath.data.UserPreferences
 import lk.fade.tempobreath.engine.input.StepInputSource
 import lk.fade.tempobreath.engine.model.AttentionReason
 import lk.fade.tempobreath.engine.model.EngineConfig
 import lk.fade.tempobreath.engine.model.PauseReason
 import lk.fade.tempobreath.engine.model.SessionDraft
+import lk.fade.tempobreath.engine.model.SessionSummary
 import lk.fade.tempobreath.engine.model.StepSourceType
 import lk.fade.tempobreath.engine.output.CueOutput
 import lk.fade.tempobreath.engine.output.RecordingCueOutput
@@ -25,6 +34,7 @@ import lk.fade.tempobreath.engine.time.WallClock
 import lk.fade.tempobreath.output.CuePlayer
 import lk.fade.tempobreath.sensors.AccelerometerSource
 import lk.fade.tempobreath.session.AndroidRunServiceBridge
+import lk.fade.tempobreath.session.DemoController
 import lk.fade.tempobreath.session.LiveRunServiceBridge
 import lk.fade.tempobreath.session.NoOpRunServiceBridge
 import java.util.concurrent.atomic.AtomicInteger
@@ -32,6 +42,7 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Single application-scoped dependency container per architecture.md.
  * Activity recreation and rotation reattach to the single [sessionController] instance.
+ * Live sessions persist via Room [SessionRepository]; Demo runs strictly against DiscardSessionStore.
  */
 class AppContainer(
     appContext: Context? = null,
@@ -41,7 +52,8 @@ class AppContainer(
     val idGenerator: SessionIdGenerator = UuidSessionIdGenerator(),
     cueOutputOverride: CueOutput? = null,
     val fakeSessionStore: InMemorySessionStore = InMemorySessionStore(),
-    val sessionStore: SessionStore = fakeSessionStore,
+    sessionStoreOverride: SessionStore? = null,
+    preferencesStoreOverride: PreferencesStore? = null,
     val accelerometerSource: AccelerometerSource = AccelerometerSource(
         context = appContext,
         monotonicClock = monotonicClock,
@@ -70,6 +82,22 @@ class AppContainer(
     initialOnboardingCompleted: Boolean = false,
 ) {
     private val appScope = CoroutineScope(SupervisorJob() + eventDispatcher)
+
+    val database: TempoBreathDatabase? = if (appContext != null && sessionStoreOverride == null) {
+        TempoBreathDatabase.create(appContext)
+    } else {
+        null
+    }
+
+    val roomRepository: SessionRepository? = database?.let { SessionRepository(it.sessionDao()) }
+
+    val sessionStore: SessionStore = sessionStoreOverride ?: roomRepository ?: fakeSessionStore
+
+    val preferencesStore: PreferencesStore = preferencesStoreOverride ?: if (appContext != null) {
+        DataStorePreferencesRepository(appContext)
+    } else {
+        InMemoryPreferencesStore(UserPreferences(onboardingCompleted = initialOnboardingCompleted))
+    }
 
     val onboardingCompleted = MutableStateFlow(initialOnboardingCompleted)
 
@@ -106,8 +134,36 @@ class AppContainer(
         controllerCreations.incrementAndGet()
     }
 
+    /** Isolated stage simulator controller (S13) wired strictly to DiscardSessionStore. */
+    val demoController: DemoController = DemoController(
+        config = config,
+        monotonicClock = monotonicClock,
+        wallClock = wallClock,
+        cueOutput = cueOutput,
+        dispatcher = eventDispatcher,
+    )
+
+    val historyFlow: Flow<List<SessionSummary>> =
+        roomRepository?.observeHistory() ?: flowOf(emptyList())
+
     val controllerCreationCount: Int
         get() = controllerCreations.get()
+
+    init {
+        // On cold process start with no active owner, mark orphaned ACTIVE Room rows INTERRUPTED
+        // without starting any automatic sensing (architecture.md & app-flow.md).
+        if (roomRepository != null) {
+            appScope.launch(ioDispatcher) {
+                runCatching { roomRepository.markOrphanedActiveInterrupted() }
+            }
+        }
+        // Keep onboardingCompleted StateFlow synchronized with PreferencesStore
+        appScope.launch {
+            preferencesStore.preferences.collect { prefs ->
+                onboardingCompleted.value = prefs.onboardingCompleted
+            }
+        }
+    }
 
     companion object {
         private val controllerCreations = AtomicInteger(0)

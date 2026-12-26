@@ -188,6 +188,39 @@ enum class AttentionReason(val title: String, val message: String) {
     ),
 }
 
+/** Supported Gym exercises in v1 (architecture.md). */
+enum class GymExercise(val displayName: String) {
+    CURL("Curl"),
+    SQUAT("Squat"),
+}
+
+/** Effort self-report for Gym setup; ALWAYS defaults to UNSURE and is NEVER persisted. */
+enum class GymEffort(val displayName: String) {
+    MODERATE("Moderate"),
+    HEAVY("Heavy"),
+    UNSURE("Unsure"),
+}
+
+/** Gym setup configuration (1-5 s per phase, 1-20 intervals; default 3 s lower, 2 s lift, 8 intervals, Unsure/tempo only). */
+data class GymConfig(
+    val exercise: GymExercise = GymExercise.CURL,
+    val lowerSeconds: Int = 3,
+    val liftSeconds: Int = 2,
+    val totalIntervals: Int = 8,
+    val effort: GymEffort = GymEffort.UNSURE,
+    val breathingOptIn: Boolean = false,
+) {
+    init {
+        require(lowerSeconds in 1..5) { "lowerSeconds must be 1..5" }
+        require(liftSeconds in 1..5) { "liftSeconds must be 1..5" }
+        require(totalIntervals in 1..20) { "totalIntervals must be 1..20" }
+    }
+
+    /** Breathing cues are strictly permitted ONLY on explicit Moderate opt-in. */
+    val breathingEnabled: Boolean
+        get() = effort == GymEffort.MODERATE && breathingOptIn
+}
+
 /** Editable setup configuration frozen at Start. */
 data class SessionDraft(
     val mode: SessionMode = SessionMode.RUN_WALK,
@@ -195,12 +228,33 @@ data class SessionDraft(
     val cueChannel: CueChannel = CueChannel.BOTH,
     val ghostCueEnabled: Boolean = true,
     val sourceType: StepSourceType = StepSourceType.SYNTHETIC_TEST,
+    val gymConfig: GymConfig? = null,
+)
+
+/** Persisted lifecycle status of a real session record (architecture.md). */
+enum class SessionStatus {
+    ACTIVE,
+    FINISHED,
+    INTERRUPTED,
+}
+
+/** Active checkpoint record written when a real session starts. */
+data class ActiveSessionRecord(
+    val sessionId: SessionId,
+    val mode: SessionMode,
+    val sourceType: StepSourceType,
+    val ratio: BreathingRatio,
+    val cueChannel: CueChannel,
+    val ghostCueEnabled: Boolean,
+    val startedAtEpochMs: Long,
+    val configVersion: String,
 )
 
 /** Saved summary record (Room-ready shape; cadence counts populated in Phase 4). */
 data class SessionSummary(
     val sessionId: SessionId,
     val mode: SessionMode,
+    val status: SessionStatus = SessionStatus.FINISHED,
     val sourceType: StepSourceType,
     val ratio: BreathingRatio,
     val cueChannel: CueChannel,
@@ -211,6 +265,7 @@ data class SessionSummary(
     val configVersion: String,
     val counts: Counts? = null,
     val windows: List<WindowRecord> = emptyList(),
+    val completedTimerIntervals: Int? = null,
 ) {
     val isSynthetic: Boolean
         get() = sourceType != StepSourceType.LIVE_ACCELEROMETER

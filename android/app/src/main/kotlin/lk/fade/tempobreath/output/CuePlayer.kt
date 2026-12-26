@@ -26,6 +26,7 @@ import lk.fade.tempobreath.engine.model.BreathingRatio
 import lk.fade.tempobreath.engine.model.Cue
 import lk.fade.tempobreath.engine.model.CueChannel
 import lk.fade.tempobreath.engine.model.EngineConfig
+import lk.fade.tempobreath.engine.model.GymConfig
 import lk.fade.tempobreath.engine.model.Phase
 import lk.fade.tempobreath.engine.output.CueOutput
 import lk.fade.tempobreath.engine.time.MonotonicClock
@@ -73,8 +74,12 @@ class CuePlayer(
     private val soundPool: SoundPool?
     private var inSoundId: Int = 0
     private var outSoundId: Int = 0
+    private var lowerSoundId: Int = 0
+    private var liftSoundId: Int = 0
     private var inLoaded: Boolean = false
     private var outLoaded: Boolean = false
+    private var lowerLoaded: Boolean = false
+    private var liftLoaded: Boolean = false
     private var activeStreamId: Int = 0
 
     private val deadlineQueue = CueDeadlineQueue(config)
@@ -121,11 +126,15 @@ class CuePlayer(
                 if (status == 0) {
                     if (sampleId == inSoundId) inLoaded = true
                     if (sampleId == outSoundId) outLoaded = true
+                    if (sampleId == lowerSoundId) lowerLoaded = true
+                    if (sampleId == liftSoundId) liftLoaded = true
                     refreshReadiness()
                 }
             }
             inSoundId = pool.load(context, R.raw.cue_in, 1)
             outSoundId = pool.load(context, R.raw.cue_out, 1)
+            lowerSoundId = pool.load(context, R.raw.cue_lower, 1)
+            liftSoundId = pool.load(context, R.raw.cue_lift, 1)
             soundPool = pool
         } else {
             soundPool = null
@@ -134,7 +143,7 @@ class CuePlayer(
 
     fun refreshReadiness() {
         _readiness.value = _readiness.value.copy(
-            audioReady = inLoaded && outLoaded,
+            audioReady = inLoaded && outLoaded && lowerLoaded && liftLoaded,
             hapticAvailable = hasVibrator,
             audioRouteLabel = detectAudioRouteLabel(),
             isAudioMuted = isMediaMuted(),
@@ -174,6 +183,42 @@ class CuePlayer(
                 delay(ratio.inhaleSteps * stepPeriodMs)
                 playNow(Phase.EXHALE, channel)
                 delay(ratio.exhaleSteps * stepPeriodMs)
+            } finally {
+                _readiness.value = _readiness.value.copy(isPreviewPlaying = false)
+            }
+        }
+    }
+
+    /** Plays one Gym interval preview (Lower -> Lift) using breath cues only if Moderate opt-in is enabled. */
+    fun startGymPreview(gymConfig: GymConfig, channel: CueChannel) {
+        stopPreview()
+        refreshReadiness()
+        _readiness.value = _readiness.value.copy(isPreviewPlaying = true)
+        val firstPhase = if (gymConfig.breathingEnabled) Phase.INHALE else Phase.LOWER
+        val secondPhase = if (gymConfig.breathingEnabled) Phase.EXHALE else Phase.LIFT
+        previewJob = scope.launch {
+            try {
+                playNow(firstPhase, channel)
+                delay(gymConfig.lowerSeconds * 1_000L)
+                playNow(secondPhase, channel)
+                delay(gymConfig.liftSeconds * 1_000L)
+            } finally {
+                _readiness.value = _readiness.value.copy(isPreviewPlaying = false)
+            }
+        }
+    }
+
+    /** Plays one Recovery preview cycle (4 s Inhale -> 6 s Exhale). */
+    fun startRecoveryPreview(channel: CueChannel) {
+        stopPreview()
+        refreshReadiness()
+        _readiness.value = _readiness.value.copy(isPreviewPlaying = true)
+        previewJob = scope.launch {
+            try {
+                playNow(Phase.INHALE, channel)
+                delay(4_000L)
+                playNow(Phase.EXHALE, channel)
+                delay(6_000L)
             } finally {
                 _readiness.value = _readiness.value.copy(isPreviewPlaying = false)
             }
@@ -229,10 +274,12 @@ class CuePlayer(
 
     private fun playAudioCue(phase: Phase) {
         val pool = soundPool ?: return
-        if (!inLoaded || !outLoaded) return
+        if (!inLoaded || !outLoaded || !lowerLoaded || !liftLoaded) return
         val soundId = when (phase) {
-            Phase.INHALE, Phase.LOWER -> inSoundId
-            Phase.EXHALE, Phase.LIFT -> outSoundId
+            Phase.INHALE -> inSoundId
+            Phase.EXHALE -> outSoundId
+            Phase.LOWER -> lowerSoundId
+            Phase.LIFT -> liftSoundId
         }
         if (soundId == 0) return
 

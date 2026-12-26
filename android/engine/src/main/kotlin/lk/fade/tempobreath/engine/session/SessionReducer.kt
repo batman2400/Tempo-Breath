@@ -7,6 +7,8 @@ import lk.fade.tempobreath.engine.cues.PhaseTracker
 import lk.fade.tempobreath.engine.cues.PhaseTrackerState
 import lk.fade.tempobreath.engine.metrics.CadenceWindowState
 import lk.fade.tempobreath.engine.metrics.CadenceWindows
+import lk.fade.tempobreath.engine.metrics.WindowRecord
+import lk.fade.tempobreath.engine.model.ActiveSessionRecord
 import lk.fade.tempobreath.engine.model.AttentionReason
 import lk.fade.tempobreath.engine.model.BreathingRatio
 import lk.fade.tempobreath.engine.model.Cue
@@ -20,6 +22,8 @@ import lk.fade.tempobreath.engine.model.SessionSummary
 import lk.fade.tempobreath.engine.model.SignalLossReason
 import lk.fade.tempobreath.engine.model.Step
 import lk.fade.tempobreath.engine.model.StepSourceType
+import lk.fade.tempobreath.engine.timers.TimerEngine
+import lk.fade.tempobreath.engine.timers.TimerState
 import kotlin.math.roundToInt
 
 /**
@@ -53,6 +57,7 @@ data class SessionState(
     val phaseTracker: PhaseTrackerState = PhaseTrackerState(),
     val ghostGate: GhostGateState = GhostGateState(),
     val cadenceWindows: CadenceWindowState = CadenceWindowState(),
+    val timerState: TimerState? = null,
     val lastSignalLossReason: SignalLossReason? = null,
     val pauseReason: PauseReason? = null,
     val attentionReason: AttentionReason? = null,
@@ -168,6 +173,11 @@ sealed interface SessionEvent {
         val sessionId: SessionId,
     ) : SessionEvent
 
+    /** Immediate, irreversible Gym switch to Tempo-only (cancels active/queued breath prompts). */
+    data class SwitchToTempoOnlyRequested(
+        val sessionId: SessionId,
+    ) : SessionEvent
+
     data class PauseRequested(
         val sessionId: SessionId,
         val reason: PauseReason,
@@ -217,6 +227,15 @@ sealed interface SessionEvent {
 /** Side effects emitted in strict execution order by [SessionReducer]. */
 sealed interface SessionEffect {
     data class ValidateStart(val sessionId: SessionId, val draft: SessionDraft) : SessionEffect
+    data class CreateActiveRecord(val record: ActiveSessionRecord) : SessionEffect
+    data class CheckpointProgress(
+        val sessionId: SessionId,
+        val activeDurationMs: Long,
+        val totalStepsDetected: Int,
+        val completedWindows: List<WindowRecord>,
+        val completedTimerIntervals: Int? = null,
+    ) : SessionEffect
+    data class DeleteActiveRecord(val sessionId: SessionId) : SessionEffect
     data class StartInput(val sessionId: SessionId, val generation: Long, val sourceType: StepSourceType) : SessionEffect
     data class StopInput(val sessionId: SessionId) : SessionEffect
     data class EnqueueCue(val cue: Cue, val channel: lk.fade.tempobreath.engine.model.CueChannel) : SessionEffect
@@ -258,6 +277,7 @@ class SessionReducer(
         is SessionEvent.RatioChangeRequested -> onRatioChangeRequested(state, event)
         is SessionEvent.FullCuesRequested -> onFullCuesRequested(state, event)
         is SessionEvent.EnableGhostCueRequested -> onEnableGhostCueRequested(state, event)
+        is SessionEvent.SwitchToTempoOnlyRequested -> onSwitchToTempoOnlyRequested(state, event)
         is SessionEvent.PauseRequested -> onPauseRequested(state, event)
         is SessionEvent.ResumeRequested -> onResumeRequested(state, event)
         is SessionEvent.FinishRequested -> onFinishRequested(state, event)
@@ -311,17 +331,49 @@ class SessionReducer(
             SessionMode.RUN_WALK, SessionMode.DEMO -> LifecyclePhase.FINDING
             SessionMode.GYM, SessionMode.RECOVERY -> LifecyclePhase.TIMING
         }
+        val startedTimer = if (nextPhase == LifecyclePhase.TIMING) {
+            TimerEngine.start(
+                sessionId = event.sessionId,
+                generation = state.generation,
+                mode = state.draft.mode,
+                gymConfig = state.draft.gymConfig,
+                startMonotonicNs = event.atMonotonicNs,
+            )
+        } else {
+            null
+        }
         val nextState = state.copy(
             phase = nextPhase,
             startedAtEpochMs = event.atWallEpochMs,
             segmentStartMonotonicNs = event.atMonotonicNs,
             lastObservedMonotonicNs = maxOf(state.lastObservedMonotonicNs, event.atMonotonicNs),
             cadenceWindows = CadenceWindows.startSegment(state.cadenceWindows, event.atMonotonicNs),
+            timerState = startedTimer?.first,
             attentionReason = null,
         )
+        val isDemo = state.draft.mode == SessionMode.DEMO || state.draft.sourceType == StepSourceType.DEMO
         val effects = buildList {
+            if (!isDemo) {
+                add(
+                    SessionEffect.CreateActiveRecord(
+                        ActiveSessionRecord(
+                            sessionId = event.sessionId,
+                            mode = state.draft.mode,
+                            sourceType = state.draft.sourceType,
+                            ratio = state.activeRatio,
+                            cueChannel = state.draft.cueChannel,
+                            ghostCueEnabled = state.draft.ghostCueEnabled,
+                            startedAtEpochMs = event.atWallEpochMs,
+                            configVersion = state.configVersion,
+                        ),
+                    ),
+                )
+            }
             if (nextPhase == LifecyclePhase.FINDING) {
                 add(SessionEffect.StartInput(event.sessionId, nextState.generation, state.draft.sourceType))
+            }
+            startedTimer?.second?.let { openingCue ->
+                add(SessionEffect.EnqueueCue(cue = openingCue, channel = state.draft.cueChannel))
             }
             add(SessionEffect.NavigateToActive(event.sessionId))
         }
@@ -382,13 +434,71 @@ class SessionReducer(
             return ReduceResult(state)
         }
         val clampedNow = maxOf(state.lastObservedMonotonicNs, event.atMonotonicNs)
-        val updatedWindows = CadenceWindows.advanceTo(state.cadenceWindows, clampedNow, config)
-        return ReduceResult(
-            state.copy(
+        if (state.phase == LifecyclePhase.TIMING && state.timerState != null) {
+            val advance = TimerEngine.advanceTo(
+                state = state.timerState,
+                sessionId = event.sessionId,
+                generation = state.generation,
+                nowNs = clampedNow,
+            )
+            if (advance.stalledNeedsPause) {
+                // Never convert a long stall into a cue burst: pause cleanly for explicit resume.
+                return onPauseRequested(
+                    state.copy(timerState = advance.state),
+                    SessionEvent.PauseRequested(event.sessionId, PauseReason.APP_BACKGROUNDED, clampedNow),
+                )
+            }
+            if (advance.completedSession) {
+                // Exact finish boundary: complete cleanly with ZERO extra opening cue!
+                return onFinishRequested(
+                    state.copy(
+                        lastObservedMonotonicNs = clampedNow,
+                        timerState = advance.state,
+                    ),
+                    SessionEvent.FinishRequested(event.sessionId, clampedNow),
+                )
+            }
+            val nextState = state.copy(
                 lastObservedMonotonicNs = clampedNow,
-                cadenceWindows = updatedWindows,
-            ),
+                timerState = advance.state,
+            )
+            val effects = buildList {
+                advance.cueToPlay?.let { cue ->
+                    add(SessionEffect.EnqueueCue(cue = cue, channel = state.draft.cueChannel))
+                }
+                if (advance.intervalJustCompleted) {
+                    add(
+                        SessionEffect.CheckpointProgress(
+                            sessionId = event.sessionId,
+                            activeDurationMs = nextState.activeDurationMs,
+                            totalStepsDetected = 0,
+                            completedWindows = emptyList(),
+                            completedTimerIntervals = advance.state.completedIntervals,
+                        ),
+                    )
+                }
+            }
+            return ReduceResult(nextState, effects)
+        }
+
+        val updatedWindows = CadenceWindows.advanceTo(state.cadenceWindows, clampedNow, config)
+        val nextState = state.copy(
+            lastObservedMonotonicNs = clampedNow,
+            cadenceWindows = updatedWindows,
         )
+        val effects = if (updatedWindows.completedWindows.size > state.cadenceWindows.completedWindows.size) {
+            listOf(
+                SessionEffect.CheckpointProgress(
+                    sessionId = event.sessionId,
+                    activeDurationMs = nextState.activeDurationMs,
+                    totalStepsDetected = nextState.totalStepsDetected,
+                    completedWindows = updatedWindows.completedWindows,
+                ),
+            )
+        } else {
+            emptyList()
+        }
+        return ReduceResult(nextState, effects)
     }
 
     private fun onStepReceived(
@@ -460,12 +570,6 @@ class SessionReducer(
             state.currentCadenceSpm
         }
 
-        val effects = if (scheduledCue != null && nextGhostGate.playCurrentCycle) {
-            listOf(SessionEffect.EnqueueCue(cue = scheduledCue, channel = state.draft.cueChannel))
-        } else {
-            emptyList()
-        }
-
         val nextState = state.copy(
             phase = LifecyclePhase.GUIDING,
             lastObservedMonotonicNs = nowNs,
@@ -476,6 +580,22 @@ class SessionReducer(
             cadenceWindows = updatedWindows,
             lastSignalLossReason = null,
         )
+
+        val effects = buildList {
+            if (scheduledCue != null && nextGhostGate.playCurrentCycle) {
+                add(SessionEffect.EnqueueCue(cue = scheduledCue, channel = state.draft.cueChannel))
+            }
+            if (updatedWindows.completedWindows.size > state.cadenceWindows.completedWindows.size) {
+                add(
+                    SessionEffect.CheckpointProgress(
+                        sessionId = event.sessionId,
+                        activeDurationMs = nextState.activeDurationMs,
+                        totalStepsDetected = newStepCount,
+                        completedWindows = updatedWindows.completedWindows,
+                    ),
+                )
+            }
+        }
         return ReduceResult(nextState, effects)
     }
 
@@ -537,6 +657,30 @@ class SessionReducer(
         )
     }
 
+    private fun onSwitchToTempoOnlyRequested(
+        state: SessionState,
+        event: SessionEvent.SwitchToTempoOnlyRequested,
+    ): ReduceResult {
+        if (state.sessionId != event.sessionId) return ReduceResult(state)
+        if (state.draft.mode != SessionMode.GYM) return ReduceResult(state)
+        val timer = state.timerState ?: return ReduceResult(state)
+        if (state.phase != LifecyclePhase.TIMING && state.phase != LifecyclePhase.PAUSED) {
+            return ReduceResult(state)
+        }
+        if (timer.tempoOnlyLocked && !timer.breathingActive) {
+            return ReduceResult(state)
+        }
+        // Immediately increment generation & cancel all active/queued breath prompts (T13).
+        val nextGeneration = state.generation + 1L
+        return ReduceResult(
+            state = state.copy(
+                generation = nextGeneration,
+                timerState = TimerEngine.switchToTempoOnly(timer),
+            ),
+            effects = listOf(SessionEffect.CancelOutput(event.sessionId, nextGeneration)),
+        )
+    }
+
     private fun onSignalLost(
         state: SessionState,
         event: SessionEvent.SignalLost,
@@ -577,6 +721,7 @@ class SessionReducer(
         val foldedActiveNs = foldActiveDuration(state, event.atMonotonicNs)
         val nextGeneration = state.generation + 1L
         val closedWindows = CadenceWindows.endSegment(state.cadenceWindows, event.atMonotonicNs, config)
+        val pausedTimer = state.timerState?.let { TimerEngine.pause(it, event.atMonotonicNs) }
         val nextState = state.copy(
             phase = LifecyclePhase.PAUSED,
             generation = nextGeneration,
@@ -587,6 +732,7 @@ class SessionReducer(
             phaseTracker = PhaseTracker.reset(state.phaseTracker),
             ghostGate = GhostGate.resetOnBreak(state.ghostGate),
             cadenceWindows = closedWindows,
+            timerState = pausedTimer,
             pauseReason = event.reason,
         )
         return ReduceResult(
@@ -611,11 +757,13 @@ class SessionReducer(
             SessionMode.GYM, SessionMode.RECOVERY -> LifecyclePhase.TIMING
         }
         val nowNs = maxOf(state.lastObservedMonotonicNs, event.atMonotonicNs)
+        val resumedTimer = state.timerState?.let { TimerEngine.resume(it, nowNs) }
         val nextState = state.copy(
             phase = nextPhase,
             segmentStartMonotonicNs = nowNs,
             lastObservedMonotonicNs = nowNs,
             cadenceWindows = CadenceWindows.startSegment(state.cadenceWindows, nowNs),
+            timerState = resumedTimer,
             pauseReason = null,
         )
         val effects = buildList {
@@ -637,6 +785,7 @@ class SessionReducer(
         val foldedActiveNs = foldActiveDuration(state, event.atMonotonicNs)
         val nextGeneration = state.generation + 1L
         val finalWindows = CadenceWindows.endSegment(state.cadenceWindows, event.atMonotonicNs, config)
+        val isTimerMode = state.draft.mode == SessionMode.GYM || state.draft.mode == SessionMode.RECOVERY
         val summary = SessionSummary(
             sessionId = event.sessionId,
             mode = state.draft.mode,
@@ -648,8 +797,10 @@ class SessionReducer(
             activeDurationMs = foldedActiveNs / 1_000_000L,
             totalStepsDetected = state.totalStepsDetected,
             configVersion = state.configVersion,
-            counts = if (finalWindows.enabled) finalWindows.counts() else null,
-            windows = if (finalWindows.enabled) finalWindows.completedWindows else emptyList(),
+            // Timer summaries NEVER publish cadence counts (architecture.md & Phase 6 pass gate)
+            counts = if (!isTimerMode && finalWindows.enabled) finalWindows.counts() else null,
+            windows = if (!isTimerMode && finalWindows.enabled) finalWindows.completedWindows else emptyList(),
+            completedTimerIntervals = if (isTimerMode) state.timerState?.completedIntervals ?: 0 else null,
         )
         val nextState = state.copy(
             phase = LifecyclePhase.ENDING,
@@ -762,6 +913,7 @@ class SessionReducer(
             return ReduceResult(state)
         }
         val nextGeneration = state.generation + 1L
+        val isDemo = state.draft.mode == SessionMode.DEMO || state.draft.sourceType == StepSourceType.DEMO
         return ReduceResult(
             state = SessionState(
                 phase = LifecyclePhase.IDLE,
@@ -770,11 +922,14 @@ class SessionReducer(
                 draft = state.draft,
                 configVersion = config.version,
             ),
-            effects = listOf(
-                SessionEffect.CancelOutput(event.sessionId, nextGeneration),
-                SessionEffect.StopInput(event.sessionId),
-                SessionEffect.NavigateToHome,
-            ),
+            effects = buildList {
+                add(SessionEffect.CancelOutput(event.sessionId, nextGeneration))
+                add(SessionEffect.StopInput(event.sessionId))
+                if (!isDemo) {
+                    add(SessionEffect.DeleteActiveRecord(event.sessionId))
+                }
+                add(SessionEffect.NavigateToHome)
+            },
         )
     }
 

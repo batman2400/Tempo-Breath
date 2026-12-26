@@ -48,7 +48,8 @@ Working verification record for Phase 4 (template [verification.md](verification
 
 ## Device trials
 
-**Status:** Physical locked-screen Ghost Cue fading walk, notification Full cues restore, and real summary observations are **UNTESTED** until run on Samsung Galaxy F05 (`SM-E055F`, Android 16).
+**Status:** Physical locked-screen onset timing remains **UNTESTED**.
+- **User observation (`EngineConfig v1.2` on Samsung Galaxy F05):** Holding the phone in hand feels okay, while front-pocket tracking still feels less optimal than in-hand. Kept open for physical tuning/validation before claiming precise front-pocket synchronisation.
 
 ## Handoff decision
 
