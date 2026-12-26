@@ -10,16 +10,16 @@ Working verification record for Phase 0 (template [verification.md](verification
 |---|---|
 | Full code commit from `git rev-parse HEAD` | Base `b19b125` + uncommitted Phase 0 scaffold |
 | Build variant and engine configuration version | `debug` · `EngineInfo.DESIGN_VERSION = "v1"` (Phase 0 scaffold) |
-| Android Studio, JDK, SDK and Gradle versions | Gradle `8.13` wrapper · AGP `8.10.1` · Kotlin `2.1.21` · KSP `2.1.21-2.0.1` · JDK `17.0.11` (JetBrains Runtime) · Android Studio / SDK 36: **Not installed yet** |
+| Android Studio, JDK, SDK and Gradle versions | Gradle `8.13` wrapper · AGP `8.10.1` · Kotlin `2.1.21` · KSP `2.1.21-2.0.1` · JDK `17.0.11` (JBR) · Android SDK Platform `36`, Build-Tools `35.0.0` & `36.0.0`, Platform-Tools installed at `%LOCALAPPDATA%\Android\Sdk` |
 | Test dates and reviewer roles | 2026-12-26 · Phase 0 automated local verification |
 | Modes and device combinations claimed | None yet (Phase 0 project scaffold only) |
-| Deferred scope and known problems | `:app:testDebugUnitTest`, `:app:lintDebug`, `:app:assembleDebug`, `:app:connectedDebugAndroidTest`, `:app:installDebug`, and second-checkout check pending Android Studio + SDK 36 installation and emulator/device setup. |
+| Deferred scope and known problems | Second clean checkout verification (after committing Phase 0) and API 29 emulator spot-check still pending. |
 
 ## Phase progress
 
 | Phase | Evidence to attach or summarise | Status | Actual result or issue |
 |---|---|---|---|
-| [0](implementation.md#phase-0) | Second checkout, Gradle results, installed Home screen | Blocked | `.\gradlew.bat --version` (Gradle 8.13), `.\gradlew.bat projects` (`:app`, `:engine`), and `.\gradlew.bat :engine:test` (1/1 executed, `EngineInfoTest.engineMetadataMatchesPhase0Contract`) PASSED. `:app` build/lint/unit/connected/install tasks and second checkout are **UNTESTED** pending Android Studio + SDK 36 + device/emulator. |
+| [0](implementation.md#phase-0) | Second checkout, Gradle results, installed Home screen | Pass (local + device; 2nd checkout pending commit) | `.\gradlew.bat --version`, `projects`, `:engine:test`, `:app:testDebugUnitTest` (3/3), `:app:lintDebug` (0 errors), `:app:assembleDebug`, `:app:connectedDebugAndroidTest` (2/2 on Samsung Galaxy F05 `SM-E055F`, Android 16 / API 36), and `:app:installDebug` all **PASSED**. Second clean checkout pending commit; API 29 emulator check optional/pending. |
 | [1](implementation.md#phase-1) | Reducer trace and Compose walkthrough | Not run | — |
 | [2](implementation.md#phase-2) | Sensor trials, stationary check and loss of lock | Not run | — |
 | [3](implementation.md#phase-3) | Real locked-screen session and independent onset measurements | Not run | — |

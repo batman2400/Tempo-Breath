@@ -10,17 +10,17 @@ Working verification record for Phase 1 (template [verification.md](verification
 |---|---|
 | Full code commit from `git rev-parse HEAD` | Base `b19b125` + uncommitted Phase 0 & Phase 1 changes |
 | Build variant and engine configuration version | `debug` · `EngineConfig.version = "v1"` |
-| Android Studio, JDK, SDK and Gradle versions | Gradle `8.13` wrapper · AGP `8.10.1` · Kotlin `2.1.21` · KSP `2.1.21-2.0.1` · JDK `17.0.11` (JBR) · Android Studio / SDK 36: **Downloading / not yet installed** |
+| Android Studio, JDK, SDK and Gradle versions | Gradle `8.13` wrapper · AGP `8.10.1` · Kotlin `2.1.21` · KSP `2.1.21-2.0.1` · JDK `17.0.11` (JBR) · Android SDK Platform `36`, Build-Tools `35.0.0` & `36.0.0`, Platform-Tools |
 | Test dates and reviewer roles | 2026-12-26 · Phase 1 pure `:engine` verification |
 | Modes and device combinations claimed | Synthetic Run/Walk test path only (in-memory fake store; live sensing starts in Phase 2) |
-| Deferred scope and known problems | `:app:testDebugUnitTest`, `:app:lintDebug`, `:app:assembleDebug`, `:app:connectedDebugAndroidTest` (`HomeHeadingTest`, `Phase1WalkthroughTest`), and `:app:installDebug` are **UNTESTED** pending Android Studio + SDK 36 installation. |
+| Deferred scope and known problems | Phase 1 automated engine + device Compose walkthrough complete. Live accelerometer sensing (Phase 2) and physical cue timing (Phase 3) remain UNTESTED by design. |
 
 ## Phase progress
 
 | Phase | Evidence to attach or summarise | Status | Actual result or issue |
 |---|---|---|---|
-| [0](implementation.md#phase-0) | Second checkout, Gradle results, installed Home screen | Blocked | `:engine:test`, `projects`, `--version` PASS; `:app` SDK/install/second checkout pending Android Studio + SDK 36. |
-| [1](implementation.md#phase-1) | Reducer trace and Compose walkthrough | Blocked | `:engine:test` **PASS** (10/10 executed: `EngineInfoTest`, 6 `SessionReducerTest` cases, 3 `SessionControllerTest` cases including 150 spm 19 s + 21 s = 40 s walk, stale event rejection, zero queued cues after cancel, idempotent save/retry, confirmed discard). `:app` compilation, `SessionViewModelTest`, and `Phase1WalkthroughTest` are **UNTESTED** pending Android Studio + SDK 36 + emulator/device. |
+| [0](implementation.md#phase-0) | Second checkout, Gradle results, installed Home screen | Pass (local + device; 2nd checkout pending commit) | `--version`, `projects`, `:engine:test`, `:app:testDebugUnitTest`, `:app:lintDebug`, `:app:assembleDebug`, `:app:connectedDebugAndroidTest`, and `:app:installDebug` all **PASS** on Samsung Galaxy F05 (`SM-E055F`, Android 16 / API 36). |
+| [1](implementation.md#phase-1) | Reducer trace and Compose walkthrough | Pass | `:engine:test` **PASS** (10/10), `:app:testDebugUnitTest` **PASS** (3/3), `:app:lintDebug` **PASS** (0 errors), `:app:connectedDebugAndroidTest` **PASS** (2/2 on Samsung Galaxy F05 `SM-E055F`, Android 16: `HomeHeadingTest.homeHeadingIsDisplayedOnLaunchAndAfterWelcome` `4.375s`, `Phase1WalkthroughTest.fake150SpmWalkSurvivesRecreationAndSaves40SecondsOnce` `8.135s`). |
 | [2](implementation.md#phase-2) | Sensor trials, stationary check and loss of lock | Not run | — |
 | [3](implementation.md#phase-3) | Real locked-screen session and independent onset measurements | Not run | — |
 | [4](implementation.md#phase-4) | Played cycle indices and coverage cases | Not run | — |
@@ -62,4 +62,4 @@ Working verification record for Phase 1 (template [verification.md](verification
 - [ ] No open cancellation, data loss, privacy or tempo-only failure affects the delivered build.
 - [ ] A second teammate reviewed the results and repeated the walkthrough.
 
-**Decision** — Pending (Phase 1 engine tests pass; `:app` build/lint/Compose walkthrough awaiting Android Studio + SDK 36).
+**Decision** — Phase 1 **PASS** on Samsung Galaxy F05 (`SM-E055F`, Android 16 / API 36); ready for user approval to commit and start Phase 2.
