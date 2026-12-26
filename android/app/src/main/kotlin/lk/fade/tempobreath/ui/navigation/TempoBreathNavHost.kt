@@ -60,6 +60,7 @@ import lk.fade.tempobreath.ui.screens.RunSetupScreen
 import lk.fade.tempobreath.ui.screens.RunWorkoutScreen
 import lk.fade.tempobreath.ui.screens.SensorDiagnosticsScreen
 import lk.fade.tempobreath.ui.screens.SettingsScreen
+import lk.fade.tempobreath.ui.screens.SharePreviewScreen
 import lk.fade.tempobreath.ui.screens.SummaryScreen
 import lk.fade.tempobreath.ui.screens.WelcomeScreen
 
@@ -77,6 +78,7 @@ object Routes {
     const val RECOVERY_PATTERN = "recovery/{id}"
     const val PAUSED_PATTERN = "paused/{id}"
     const val SUMMARY_PATTERN = "summary/{id}?origin={origin}"
+    const val SHARE_PATTERN = "share/{id}"
     const val DEMO = "demo"
     const val DEBUG_SENSOR_DIAGNOSTICS = "debug/sensor-diagnostics"
 
@@ -86,6 +88,7 @@ object Routes {
     fun recovery(id: String): String = "recovery/$id"
     fun paused(id: String): String = "paused/$id"
     fun summary(id: String, origin: String = "home"): String = "summary/$id?origin=$origin"
+    fun share(id: String): String = "share/$id"
 
     fun activeRouteFor(mode: SessionMode, id: String): String = when (mode) {
         SessionMode.GYM -> gym(id)
@@ -224,6 +227,17 @@ fun TempoBreathNavHost(
 ) {
     val navController = rememberNavController()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val systemReducedMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        }.getOrDefault(false)
+    }
+    val effectiveReducedMotion = uiState.preferences.reducedMotion || systemReducedMotion
 
     // Start on a non-parameterized destination; reattach to an existing live owner if needed.
     val startDestination = remember {
@@ -560,7 +574,7 @@ fun TempoBreathNavHost(
                     onFinish = viewModel::finish,
                     onRetrySave = viewModel::retrySave,
                     onConfirmDiscard = viewModel::confirmDiscard,
-                    reducedMotion = uiState.preferences.reducedMotion,
+                    reducedMotion = effectiveReducedMotion,
                 )
             }
         }
@@ -647,11 +661,50 @@ fun TempoBreathNavHost(
                         launchSingleTop = true
                     }
                 },
+                onPreviewShare = { id ->
+                    navController.navigate(Routes.share(id.value)) {
+                        launchSingleTop = true
+                    }
+                },
                 onDelete = { id ->
                     viewModel.deleteSession(id)
                     returnDestination()
                 },
                 onDone = returnDestination,
+            )
+        }
+
+        // S10 Redacted Share Preview (saved finished summaries only; Cancel removes unused file)
+        composable(
+            route = Routes.SHARE_PATTERN,
+            arguments = listOf(navArgument("id") { type = NavType.StringType }),
+        ) { backStackEntry ->
+            val shareId = backStackEntry.arguments?.getString("id").orEmpty()
+            val shareState by viewModel.sharePreviewState.collectAsStateWithLifecycle()
+
+            LaunchedEffect(shareId) {
+                viewModel.loadSharePreview(shareId)
+            }
+
+            DisposableEffect(shareId) {
+                onDispose {
+                    viewModel.closeSharePreview(shareId)
+                }
+            }
+
+            val closeShare: () -> Unit = {
+                viewModel.closeSharePreview(shareId)
+                navController.popBackStack()
+            }
+
+            BackHandler(onBack = closeShare)
+
+            SharePreviewScreen(
+                state = shareState,
+                onRetry = { viewModel.loadSharePreview(shareId) },
+                onBuildShareIntent = viewModel::buildShareIntent,
+                onShareLaunched = viewModel::markShareLaunched,
+                onCancel = closeShare,
             )
         }
 
@@ -726,7 +779,7 @@ fun TempoBreathNavHost(
                     onFinish = viewModel::finish,
                     onRetrySave = viewModel::retrySave,
                     onConfirmDiscard = viewModel::confirmDiscard,
-                    reducedMotion = uiState.preferences.reducedMotion,
+                    reducedMotion = effectiveReducedMotion,
                 )
             }
         }
@@ -801,7 +854,7 @@ fun TempoBreathNavHost(
                     onFinish = viewModel::finish,
                     onRetrySave = viewModel::retrySave,
                     onConfirmDiscard = viewModel::confirmDiscard,
-                    reducedMotion = uiState.preferences.reducedMotion,
+                    reducedMotion = effectiveReducedMotion,
                 )
             }
         }

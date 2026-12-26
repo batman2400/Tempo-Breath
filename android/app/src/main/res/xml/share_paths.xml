@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Narrowly scoped strictly to temporary redacted share card previews -->
+    <cache-path
+        name="share_cards"
+        path="share_cards/" />
+</paths>

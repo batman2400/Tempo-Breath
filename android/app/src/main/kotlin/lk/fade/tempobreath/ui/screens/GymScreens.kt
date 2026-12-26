@@ -31,7 +31,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -336,6 +338,23 @@ fun GymSetupScreen(
                                 )
                             }
                         }
+                        if (!outputReadiness.hapticAvailable) {
+                            Text(
+                                text = "Haptic unavailable on this device.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.tertiary,
+                            )
+                        }
+                        if ((cueChannel == CueChannel.AUDIO || cueChannel == CueChannel.BOTH) &&
+                            outputReadiness.isAudioMuted
+                        ) {
+                            Text(
+                                text = "Media volume is muted. Raise volume or choose Haptic.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            )
+                        }
                         OutlinedButton(
                             onClick = onTogglePreview,
                             enabled = outputReadiness.isChannelSupported(cueChannel),
@@ -427,7 +446,10 @@ fun GymTimerScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 if (timer == null || !timer.breathingActive) {
-                    SyntheticTestBanner(text = "TEMPO ONLY · Follow the movement timer")
+                    SyntheticTestBanner(
+                        text = "TEMPO ONLY · Follow the movement timer",
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
                 }
 
                 Row(

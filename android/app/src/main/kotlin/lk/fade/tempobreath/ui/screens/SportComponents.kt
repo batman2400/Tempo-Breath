@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -327,6 +328,7 @@ fun SportStepperRow(
         ) {
             SportStepButton(
                 symbol = "−",
+                description = "Decrease $label",
                 enabled = canDecrement,
                 onClick = onDecrement,
             )
@@ -345,6 +347,7 @@ fun SportStepperRow(
             }
             SportStepButton(
                 symbol = "+",
+                description = "Increase $label",
                 enabled = canIncrement,
                 onClick = onIncrement,
             )
@@ -355,14 +358,12 @@ fun SportStepperRow(
 @Composable
 private fun SportStepButton(
     symbol: String,
+    description: String,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
     Surface(
-        modifier = Modifier
-            .size(48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        modifier = modifierForStepButton(description, enabled, onClick),
         shape = RoundedCornerShape(14.dp),
         color = if (enabled) {
             MaterialTheme.colorScheme.background
@@ -391,6 +392,16 @@ private fun SportStepButton(
         }
     }
 }
+
+private fun modifierForStepButton(
+    description: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+): Modifier = Modifier
+    .size(48.dp)
+    .clip(RoundedCornerShape(14.dp))
+    .semantics { contentDescription = description }
+    .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
 
 /** Subtle vertical accent bar used on History rows and mode cards. */
 @Composable

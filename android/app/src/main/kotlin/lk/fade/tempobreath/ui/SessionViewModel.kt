@@ -1,5 +1,8 @@
 package lk.fade.tempobreath.ui
 
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -13,6 +16,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import lk.fade.tempobreath.app.AppContainer
 import lk.fade.tempobreath.data.UserPreferences
 import lk.fade.tempobreath.engine.model.AttentionReason
@@ -25,6 +29,7 @@ import lk.fade.tempobreath.engine.model.PauseReason
 import lk.fade.tempobreath.engine.model.SessionDraft
 import lk.fade.tempobreath.engine.model.SessionId
 import lk.fade.tempobreath.engine.model.SessionMode
+import lk.fade.tempobreath.engine.model.SessionStatus
 import lk.fade.tempobreath.engine.model.SessionSummary
 import lk.fade.tempobreath.engine.model.StepSourceType
 import lk.fade.tempobreath.engine.session.LifecyclePhase
@@ -33,6 +38,25 @@ import lk.fade.tempobreath.engine.session.SessionState
 import lk.fade.tempobreath.output.OutputReadiness
 import lk.fade.tempobreath.sensors.SensorDiagnosticsSnapshot
 import lk.fade.tempobreath.session.DemoUiState
+import lk.fade.tempobreath.share.ShareCardPayload
+import lk.fade.tempobreath.share.ShareRenderResult
+
+/** Immutable UI state for S10 Share preview. */
+sealed interface SharePreviewUiState {
+    data object Idle : SharePreviewUiState
+    data object Loading : SharePreviewUiState
+    data class Ready(
+        val sessionId: SessionId,
+        val payload: ShareCardPayload,
+        val contentUri: Uri,
+        val bitmap: Bitmap,
+    ) : SharePreviewUiState
+
+    data class Error(
+        val message: String,
+        val canRetry: Boolean,
+    ) : SharePreviewUiState
+}
 
 /** Immutable UI state observed by Compose screens S01-S13. */
 data class SessionUiState(
@@ -72,6 +96,9 @@ class SessionViewModel(
     private val loadedSummaryState = MutableStateFlow<SessionSummary?>(null)
     private val summaryLoadFailedState = MutableStateFlow(false)
     private val localAttentionState = MutableStateFlow<AttentionReason?>(null)
+    private val _sharePreviewState = MutableStateFlow<SharePreviewUiState>(SharePreviewUiState.Idle)
+    val sharePreviewState: StateFlow<SharePreviewUiState> = _sharePreviewState
+    private var shareWasLaunchedForCurrentPreview: Boolean = false
     private val fallbackReadiness = MutableStateFlow(
         OutputReadiness(audioReady = true, hapticAvailable = true),
     )
@@ -515,10 +542,13 @@ class SessionViewModel(
         summaryLoadFailedState.value = false
     }
 
-    // History deletion (S08 & S09) and Clear history (S11)
+    // History deletion (S08 & S09) and Clear history (S11) — also removes cached share previews (T12)
     fun deleteSession(sessionId: SessionId) {
         viewModelScope.launch {
             container.sessionStore.deleteById(sessionId)
+            withContext(container.ioDispatcher) {
+                container.cardRenderer?.deletePreviewForSession(sessionId)
+            }
             if (loadedSummaryState.value?.sessionId == sessionId) {
                 loadedSummaryState.value = null
             }
@@ -529,6 +559,80 @@ class SessionViewModel(
         if (controller.state.value.hasLiveOwner) return
         viewModelScope.launch {
             container.sessionStore.clearAll()
+            withContext(container.ioDispatcher) {
+                container.cardRenderer?.clearAllPreviews()
+            }
+        }
+    }
+
+    // S10 Redacted Share Preview (saved FINISHED non-demo records only)
+    fun loadSharePreview(sessionIdRaw: String) {
+        viewModelScope.launch {
+            shareWasLaunchedForCurrentPreview = false
+            _sharePreviewState.value = SharePreviewUiState.Loading
+            val id = runCatching { SessionId(sessionIdRaw) }.getOrNull()
+            if (id == null) {
+                _sharePreviewState.value = SharePreviewUiState.Error(
+                    message = "Session could not be found.",
+                    canRetry = false,
+                )
+                return@launch
+            }
+            val summary = controller.loadSummary(id)
+            if (summary == null ||
+                summary.status != SessionStatus.FINISHED ||
+                summary.mode == SessionMode.DEMO ||
+                summary.isSynthetic
+            ) {
+                _sharePreviewState.value = SharePreviewUiState.Error(
+                    message = "Only saved finished sessions can be shared.",
+                    canRetry = false,
+                )
+                return@launch
+            }
+            val renderer = container.cardRenderer
+            if (renderer == null) {
+                _sharePreviewState.value = SharePreviewUiState.Error(
+                    message = "Share preview is unavailable in this environment.",
+                    canRetry = false,
+                )
+                return@launch
+            }
+            val result = withContext(container.ioDispatcher) {
+                renderer.render(summary)
+            }
+            _sharePreviewState.value = when (result) {
+                is ShareRenderResult.Ready -> SharePreviewUiState.Ready(
+                    sessionId = result.sessionId,
+                    payload = result.payload,
+                    contentUri = result.contentUri,
+                    bitmap = result.bitmap,
+                )
+
+                is ShareRenderResult.Failed -> SharePreviewUiState.Error(
+                    message = result.message,
+                    canRetry = true,
+                )
+            }
+        }
+    }
+
+    fun buildShareIntent(contentUri: Uri): Intent? =
+        container.cardRenderer?.buildShareIntent(contentUri)
+
+    fun markShareLaunched() {
+        shareWasLaunchedForCurrentPreview = true
+    }
+
+    fun closeSharePreview(sessionIdRaw: String) {
+        val wasLaunched = shareWasLaunchedForCurrentPreview
+        shareWasLaunchedForCurrentPreview = false
+        _sharePreviewState.value = SharePreviewUiState.Idle
+        if (!wasLaunched) {
+            val id = runCatching { SessionId(sessionIdRaw) }.getOrNull() ?: return
+            viewModelScope.launch(container.ioDispatcher) {
+                container.cardRenderer?.deletePreviewForSession(id)
+            }
         }
     }
 

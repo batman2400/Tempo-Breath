@@ -33,6 +33,7 @@ import lk.fade.tempobreath.engine.time.UuidSessionIdGenerator
 import lk.fade.tempobreath.engine.time.WallClock
 import lk.fade.tempobreath.output.CuePlayer
 import lk.fade.tempobreath.sensors.AccelerometerSource
+import lk.fade.tempobreath.share.CardRenderer
 import lk.fade.tempobreath.session.AndroidRunServiceBridge
 import lk.fade.tempobreath.session.DemoController
 import lk.fade.tempobreath.session.LiveRunServiceBridge
@@ -143,6 +144,9 @@ class AppContainer(
         dispatcher = eventDispatcher,
     )
 
+    /** Redacted PNG share-card renderer scoped strictly to internal `cacheDir/share_cards/`. */
+    val cardRenderer: CardRenderer? = appContext?.let { CardRenderer(it) }
+
     val historyFlow: Flow<List<SessionSummary>> =
         roomRepository?.observeHistory() ?: flowOf(emptyList())
 
@@ -155,6 +159,12 @@ class AppContainer(
         if (roomRepository != null) {
             appScope.launch(ioDispatcher) {
                 runCatching { roomRepository.markOrphanedActiveInterrupted() }
+            }
+        }
+        // Prune expired share card previews from cacheDir/share_cards/ on cold launch
+        cardRenderer?.let { renderer ->
+            appScope.launch(ioDispatcher) {
+                runCatching { renderer.pruneExpired() }
             }
         }
         // Keep onboardingCompleted StateFlow synchronized with PreferencesStore

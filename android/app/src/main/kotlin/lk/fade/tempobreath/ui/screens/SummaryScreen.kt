@@ -62,6 +62,7 @@ fun SummaryScreen(
     summary: SessionSummary?,
     loadFailed: Boolean,
     onStartRecovery: (() -> Unit)? = null,
+    onPreviewShare: ((SessionId) -> Unit)? = null,
     onDelete: ((SessionId) -> Unit)? = null,
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
@@ -277,6 +278,29 @@ fun SummaryScreen(
                         text = "Start Recovery",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+
+            // Offer Preview share card ONLY on saved FINISHED non-demo, non-synthetic summaries (S10)
+            if (summary != null &&
+                summary.status == SessionStatus.FINISHED &&
+                summary.mode != SessionMode.DEMO &&
+                !summary.isSynthetic &&
+                onPreviewShare != null
+            ) {
+                OutlinedButton(
+                    onClick = { onPreviewShare(summary.sessionId) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.secondary),
+                ) {
+                    Text(
+                        text = "Preview share card",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.secondary,
                     )
                 }
             }

@@ -26,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import lk.fade.tempobreath.MainActivity
+import lk.fade.tempobreath.R
 import lk.fade.tempobreath.TempoBreathApplication
 import lk.fade.tempobreath.engine.model.PauseReason
 import lk.fade.tempobreath.engine.model.SessionId
@@ -256,7 +257,7 @@ class RunService : Service() {
         }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(R.drawable.ic_stat_tempobreath)
             .setContentTitle("TempoBreath · Run/Walk")
             .setContentText(statusText)
             .setOngoing(true)

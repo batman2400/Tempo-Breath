@@ -24,8 +24,11 @@ import lk.fade.tempobreath.engine.session.SessionController
 import lk.fade.tempobreath.engine.storage.DiscardSessionStore
 import lk.fade.tempobreath.engine.time.SequentialSessionIdGenerator
 import lk.fade.tempobreath.engine.time.VirtualClock
+import lk.fade.tempobreath.share.CardRenderer
+import lk.fade.tempobreath.share.ShareRenderResult
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -40,16 +43,20 @@ class RoomPersistenceAndDemoIsolationTest {
 
     private lateinit var db: TempoBreathDatabase
     private lateinit var repository: SessionRepository
+    private lateinit var cardRenderer: CardRenderer
 
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         db = TempoBreathDatabase.createInMemory(context)
         repository = SessionRepository(db.sessionDao())
+        cardRenderer = CardRenderer(context)
+        cardRenderer.clearAllPreviews()
     }
 
     @After
     fun tearDown() {
+        cardRenderer.clearAllPreviews()
         db.close()
     }
 
@@ -160,7 +167,12 @@ class RoomPersistenceAndDemoIsolationTest {
             assertEquals(killedId, historyBeforeDemos[0].sessionId)
             assertEquals(firstId, historyBeforeDemos[1].sessionId)
 
-            // 3. T12: Run TWO full 70-second demos and verify Room row counts are 100% unchanged
+            // 3. T12: Render cached share preview for firstId, then run TWO full 70-second demos
+            // and verify BOTH Room row counts AND share cache files are 100% unchanged
+            val renderedFirst = cardRenderer.render(savedFirst)
+            assertTrue(renderedFirst is ShareRenderResult.Ready)
+            assertTrue(cardRenderer.hasCachedPreview(firstId))
+            val cacheFilesBeforeDemos = cardRenderer.listCachedFiles().map { it.name }.sorted()
             val sessionsBeforeDemos = repository.countAllSessions()
             val windowsBeforeDemos = repository.countAllWindows()
 
@@ -209,17 +221,22 @@ class RoomPersistenceAndDemoIsolationTest {
             assertTrue(demoReject is SaveResult.Failed)
             assertEquals(sessionsBeforeDemos, repository.countAllSessions())
             assertEquals(windowsBeforeDemos, repository.countAllWindows())
+            assertEquals(cacheFilesBeforeDemos, cardRenderer.listCachedFiles().map { it.name }.sorted())
 
-            // 4. Individual deletion cascades to child WindowEntity rows
+            // 4. Individual deletion cascades to child WindowEntity rows AND cached share preview (T12)
             repository.deleteById(firstId)
+            cardRenderer.deletePreviewForSession(firstId)
             assertNull(repository.findById(firstId))
             assertEquals(0, repository.countWindowsForSession(firstId))
+            assertFalse("Cached share preview must be deleted with session", cardRenderer.hasCachedPreview(firstId))
             assertEquals(1, repository.countAllSessions())
 
-            // 5. Bulk clear removes remaining sessions and all child windows
+            // 5. Bulk clear removes remaining sessions, child windows, and cached share previews
             repository.clearAll()
+            cardRenderer.clearAllPreviews()
             assertEquals(0, repository.countAllSessions())
             assertEquals(0, repository.countAllWindows())
             assertTrue(repository.listAll().isEmpty())
+            assertTrue(cardRenderer.listCachedFiles().isEmpty())
         }
 }

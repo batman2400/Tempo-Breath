@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Monochrome 3:2 Segmented Cadence Arc for Android 13+ themed icons -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M35.79,70.39 A24.5,24.5 0 0,1 29.59,56.05"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="5.2" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M30.15,48.41 A24.5,24.5 0 0,1 38.38,35.12"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="5.2" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M44.98,31.22 A24.5,24.5 0 0,1 60.59,30.4"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="5.2" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M69.62,35.12 A24.5,24.5 0 0,1 77.85,48.41"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="5.2" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M78.41,56.05 A24.5,24.5 0 0,1 72.21,70.39"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="5.2" />
+
+    <!-- Bold geometric 'T' monogram -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M43.5,45.5 L64.5,45.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="5.2" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,45.5 L54,65.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="5.2" />
+
+    <!-- Bottom cadence anchor dot -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,74.9 A2.6,2.6 0 1,1 53.99,74.9 Z" />
+</vector>
